@@ -23,7 +23,7 @@ Verified through the developer's terminal output and browser checks:
 
 Initial Compose source commit deployed: `4f06bde` (`Run FastAPI backend alongside PostgreSQL in Compose`). A later configuration commit enabled deployment-specific origins and secure cookies; its hash was not captured in the shared output. The image was built on the developer's computer and transferred manually. The mutable image tag alone does not establish its source revision.
 
-Not yet verified or completed: application/database restart after a VM reboot, backup restoration, frontend deployment, AI features, and full-workflow performance under the agreed 30-second response target. That target is a project preference, not a measured result or a change to the full assessment criteria.
+Not yet verified or completed: backup restoration, frontend deployment, AI features, and full-workflow performance under the agreed 30-second response target. That target is a project preference, not a measured result or a change to the full assessment criteria.
 
 ## Host and resource decisions
 
@@ -86,7 +86,7 @@ These are initial-setup commands. Stop if the filename already exists or any com
 grep -qE '^/swapfile[[:space:]]' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 ```
 
-Check `free -h`, `swapon --show`, and the `/etc/fstab` entry. Reboot persistence is configured but has not been tested. Swap provides a slower overflow buffer; it does not provide extra CPU or equivalent physical RAM.
+Check `free -h`, `swapon --show`, and the `/etc/fstab` entry. Swap activation after a VM reboot was verified. Swap provides a slower overflow buffer; it does not provide extra CPU or equivalent physical RAM.
 
 Install Docker Engine, Buildx and the Compose plugin using [Docker's official Ubuntu apt-repository instructions](https://docs.docker.com/engine/install/ubuntu/). Then:
 
@@ -210,7 +210,7 @@ sudo docker compose exec db psql -U supportdesk -d supportdesk -c "SELECT id, ti
 
 Adjust the ID to the ticket created during your check. In the recorded deployment, this returned `1 | Oracle VM persistence check`.
 
-Local container testing also demonstrated retrieval after an API restart. Repeat the restart-and-retrieve check on the VM before recording that specific cloud persistence test as passed.
+Local container testing demonstrated retrieval after an API restart. On the VM, a full reboot was also tested: both containers restarted without manual startup, PostgreSQL became healthy, Nginx was active, and the swap file reactivated. The developer confirmed the public health/login checks and supplied an HTTP 200 response for the pre-existing ticket 1, `Oracle VM persistence check`, retaining its original contents and timestamps. This verifies recovery and persistence across the tested reboot; it does not verify off-host backup restoration.
 
 ## Public DNS, firewall and HTTPS
 
@@ -314,9 +314,30 @@ systemctl list-timers --all | grep certbot
 
 The recorded dry run reported all simulated renewals succeeded. The timer listed a future run for `certbot.service`.
 
+## Reboot recovery check (verified)
+
+Both the `db` and `api` services contain `restart: unless-stopped`, alongside `image:` at the service level. Apply configuration changes with `sudo docker compose up -d --no-build`, then verify the running containers:
+
+```bash
+sudo docker inspect --format '{{.Name}}: {{.HostConfig.RestartPolicy.Name}}' supportdesk-ai-api-1 supportdesk-ai-db-1
+```
+
+Both must report `unless-stopped`. To repeat the recovery test, reboot the VM with `sudo reboot`, reconnect after it starts, and run the following without manually starting services:
+
+```bash
+uptime
+sudo docker compose -f ~/supportdesk-ai/compose.yaml ps
+swapon --show
+systemctl is-active nginx
+```
+
+Then check the public HTTPS health endpoint, log in through Swagger and retrieve a ticket that existed before reboot. In the recorded check, both containers were up, PostgreSQL was healthy, swap showed 4 GiB, Nginx was active, and ticket 1 was returned with HTTP 200.
+
+Compose startup ordering is not an ongoing readiness guarantee. During host boot, allow time for the database and API to become ready and inspect logs if requests fail.
+
 ## Remaining work before a public release
 
-- Add and test container restart policies. Docker is enabled at host boot, but Compose currently defines no automatic container restart policy.
+- Retain `restart: unless-stopped` on both Compose services. Both actual container policies were inspected, and automatic recovery after a VM reboot was verified. A deliberately stopped container remains stopped under this policy.
 - Create an off-host PostgreSQL backup and verify restoration before relying on the deployment for retained data.
 - Deploy the product frontend; Swagger is currently the testing interface.
 - Add the planned classifier, retrieval and AI drafting features, with provider credentials confined to the backend and application-level usage limits.
