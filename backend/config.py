@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +13,14 @@ class Settings(BaseSettings):
     postgres_port: int = 55432
     postgres_user: str = "supportdesk"
     postgres_db: str = "supportdesk"
+
+    session_lifetime_seconds: int = Field(default=28800, gt=0)
+    session_cookie_secure: bool = False
+
+    allowed_origins: list[str] = [
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+    ]
 
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",

@@ -1,29 +1,37 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from backend.auth import router as auth_router
+from backend.config import settings
 
 app = FastAPI()
+
+
+@app.middleware("http")
+async def check_request_origin(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("origin")
+
+        if origin not in settings.allowed_origins:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Untrusted or missing request origin"},
+            )
+
+    return await call_next(request)
+
+
+app.include_router(auth_router)
+
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
+
 @app.get("/")
 def root():
     return {
         "name": "SupportDesk AI",
-        "version": "0.1.0"
+        "version": "0.1.0",
     }
-
-
-@app.get("/tickets/{ticket_id}")
-def get_ticket(ticket_id: int):
-    if ticket_id <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Ticket ID must be positive",
-        )
-
-    return {"ticket_id": ticket_id}
-
-@app.post("tickets", status_code=201)
-def create_ticket(ticket: TicketCreate):
-    return ticket
