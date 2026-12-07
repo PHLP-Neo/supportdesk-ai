@@ -1,0 +1,221 @@
+# SupportDesk AI deployment runbook
+
+Last updated: 8 December 2026 (Asia/Shanghai).
+
+## Current status
+
+This is an intermediate backend deployment, not a completed public product release.
+
+Verified through the developer's terminal output and browser checks:
+
+- Oracle VM running Ubuntu 24.04 LTS on x86-64.
+- Docker Engine and Compose installed; `hello-world` completed successfully.
+- PostgreSQL 17 and FastAPI running in separate Compose containers.
+- Alembic migration and demo-account commands were issued during setup. Successful login and ticket creation demonstrate that the required schema and accounts are present; retain migration output separately for a formal deployment record.
+- `/health` returns `{"status":"ok"}` on the VM.
+- Through an SSH tunnel, a customer created ticket 1, titled `Oracle VM persistence check`, with HTTP 201 and retrieved it with HTTP 200.
+- A direct SQL query executed on the VM confirmed that ticket in the VM's PostgreSQL database.
+
+Source commit deployed: `4f06bde` (`Run FastAPI backend alongside PostgreSQL in Compose`). The image was built on the developer's computer and transferred manually. The mutable image tag alone does not establish its source revision.
+
+Not yet verified or completed: public DNS, reverse proxy, HTTPS, secure production cookie configuration, application/database restart after a VM reboot, backup restoration, frontend deployment, AI features, and full-workflow performance under the agreed 30-second response target. That target is a project preference, not a measured result or a change to the full assessment criteria.
+
+## Host and resource decisions
+
+| Item | Current configuration |
+|---|---|
+| VM name | `supportdesk-ai` |
+| Provider / region | Oracle Cloud / Australia Southeast (Melbourne) |
+| Shape | `VM.Standard.E2.1.Micro` |
+| Physical memory | Approximately 1 GB; Linux reports 952 MiB |
+| CPU | Micro shape baseline of one-eighth OCPU, with bursting; the console's OCPU count is not a dedicated full core |
+| Root filesystem | Approximately 45 GB |
+| Swap | 4 GiB at `/swapfile` |
+| VM repository | `~/supportdesk-ai` |
+| Proposed hostname | `supportdesk.phlpneo.com`; configuration remains pending |
+
+A1 provisioning attempts with 2 OCPUs / 12 GB and 1 OCPU / 6 GB failed with out-of-capacity errors. The micro VM was retained to continue deployment. No user-facing feature has been removed on the basis of this hardware decision. Build and training work should run on the developer's computer or CI where practical.
+
+Observed after starting both containers: roughly 545 MiB available host RAM and 33 MiB swap used. These are dated snapshots, not capacity guarantees. An initial connection reset occurred before the successful health check; subsequent logs showed normal Uvicorn startup.
+
+## Network layout
+
+```text
+Developer browser: http://127.0.0.1:8001
+  -> local SSH port forward
+  -> VM 127.0.0.1:8001
+  -> API container :8000
+  -> Compose service db:5432
+  -> PostgreSQL named volume
+```
+
+The host also publishes PostgreSQL at `127.0.0.1:55432`. Both published ports are loopback-only. The container's `0.0.0.0:8000` listener does not itself make the API publicly accessible through the host.
+
+The proposed public path is HTTPS -> reverse proxy -> loopback API port. It is not configured yet. Retain the existing personal website's DNS records.
+
+## Preparing a replacement host
+
+Use Ubuntu 24.04 LTS x86-64 for the current image. An ARM host requires an ARM64-compatible image build. Save the SSH private key securely outside Git.
+
+Check the host before configuring it:
+
+```bash
+uname -m
+free -h
+swapon --show
+df -h /
+```
+
+On the current host, a 4 GiB swap file was created with:
+
+```bash
+sudo test ! -e /swapfile && sudo fallocate -l 4G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+```
+
+These are initial-setup commands. Stop if the filename already exists or any command fails; do not reformat an existing swap file. Persist it with:
+
+```bash
+grep -qE '^/swapfile[[:space:]]' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+Check `free -h`, `swapon --show`, and the `/etc/fstab` entry. Reboot persistence is configured but has not been tested. Swap provides a slower overflow buffer; it does not provide extra CPU or equivalent physical RAM.
+
+Install Docker Engine, Buildx and the Compose plugin using [Docker's official Ubuntu apt-repository instructions](https://docs.docker.com/engine/install/ubuntu/). Then:
+
+```bash
+sudo systemctl enable --now docker
+sudo docker run --rm hello-world
+sudo docker compose version
+```
+
+## Repository and secrets
+
+On the VM:
+
+```bash
+git clone https://github.com/PHLP-Neo/supportdesk-ai.git
+cd ~/supportdesk-ai
+umask 077
+cp -n .env.example .env
+vim .env
+chmod 600 .env
+```
+
+Replace the password placeholder with a new, long database password for this host. Do not copy a local development password by default. `.env` is ignored by Git and excluded from the Docker build context. Never commit it or an SSH private key. The runbook intentionally omits the public IP: obtain it from the instance details and substitute it for `<VM_PUBLIC_IP>` below.
+
+Changing `POSTGRES_PASSWORD` after database initialisation does not automatically change the existing PostgreSQL role's password. Password rotation needs a coordinated database and application update; recreating the data volume would erase data.
+
+Compose supplies `POSTGRES_HOST=db` and `POSTGRES_PORT=5432` to the API. Inside that container, `localhost` refers to itself, not the database container. Current allowed origins are `http://127.0.0.1:8001` and `http://localhost:8001`.
+
+## Build locally and transfer the image
+
+Run in local Git Bash, from the repository root:
+
+```bash
+docker build -t supportdesk-ai:dev .
+docker run --rm supportdesk-ai:dev python -m pip check
+docker run --rm --env-file .env supportdesk-ai:dev python -c "import os; from backend.main import app; print('Application:', app.title); print('User ID:', os.getuid())"
+```
+
+Expected: no broken requirements, application imports successfully, UID `10001`. This verifies packaging and import, not database access. The Dockerfile uses `python:3.14-slim`, installs runtime requirements, includes backend/migrations/Alembic configuration and starts one Uvicorn process as a non-root user.
+
+Commit and push source changes before deploying. Record the source commit and image ID for each later release. Tags and the Python base tag are currently mutable; digest pinning and automated image publishing remain future improvements.
+
+```bash
+docker image save supportdesk-ai:dev | gzip > /tmp/supportdesk-ai-dev.tar.gz
+scp -i "/c/path/to/private-key" /tmp/supportdesk-ai-dev.tar.gz ubuntu@<VM_PUBLIC_IP>:~/
+```
+
+Replace placeholders before running commands. Stop on errors. The `/tmp` archive is outside the local repository. On the VM:
+
+```bash
+cd ~/supportdesk-ai
+git pull --ff-only
+git log -1 --oneline
+sudo docker image load -i ~/supportdesk-ai-dev.tar.gz
+sudo docker image ls supportdesk-ai:dev
+```
+
+## Start the database and application
+
+On the VM, from `~/supportdesk-ai`, run sequentially and stop on errors:
+
+```bash
+sudo docker compose up -d db
+sudo docker compose ps
+```
+
+Wait for the database to report healthy. Then:
+
+```bash
+sudo docker compose run --rm --no-deps api python -m alembic upgrade head
+sudo docker compose run --rm --no-deps api python -m backend.check_database
+sudo docker compose run --rm --no-deps api python -m backend.seed_demo
+sudo docker compose up -d --no-build api
+```
+
+The database check should return `('supportdesk', 'supportdesk')`. The seed command prompts for a demo-account password of at least 12 characters. It creates two organisations and six users on a new database; rerunning it preserves existing account passwords. Demo credentials are separate from the database password.
+
+### Demo accounts
+
+| Organisation | Email | Role |
+|---|---|---|
+| A | `customer1.a@example.com` | customer |
+| A | `customer2.a@example.com` | customer |
+| A | `agent.a@example.com` | agent |
+| A | `admin.a@example.com` | admin |
+| B | `customer.b@example.com` | customer |
+| B | `agent.b@example.com` | agent |
+
+The PostgreSQL data directory is stored in a named volume (`postgres_data` in Compose), independently of the API container. A volume is persistence, not an off-host backup. Do not run `docker compose down -v` against data you want to retain.
+
+## Verify the deployment
+
+On the VM:
+
+```bash
+sudo docker compose logs --tail=80 api
+curl -fsS http://127.0.0.1:8001/health
+sudo docker compose ps
+sudo docker stats --no-stream
+free -h
+```
+
+Allow startup to finish before interpreting a failed request. The API should log `Application startup complete`; `/health` should return `{"status":"ok"}`. This endpoint does not check database readiness.
+
+For browser testing, stop the local API container if it occupies Windows port 8001 (`docker compose stop api`, run locally). In a separate local Git Bash terminal:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -i "/c/path/to/private-key" -L 127.0.0.1:8001:127.0.0.1:8001 ubuntu@<VM_PUBLIC_IP>
+```
+
+Keep the tunnel terminal open. Open `http://127.0.0.1:8001/docs`. The browser connects to a local SSH listener which forwards requests to the VM; the local-looking URL alone does not prove the destination.
+
+1. Log in using a seeded VM account and its VM demo password.
+2. Create a ticket; expect HTTP 201 and retain the returned ID.
+3. Retrieve that ID; expect HTTP 200 and matching contents.
+4. To independently confirm its location, query the database from the VM:
+
+```bash
+sudo docker compose exec db psql -U supportdesk -d supportdesk -c "SELECT id, title FROM tickets WHERE id = 1;"
+```
+
+Adjust the ID to the ticket created during your check. In the recorded deployment, this returned `1 | Oracle VM persistence check`.
+
+Local container testing also demonstrated retrieval after an API restart. Repeat the restart-and-retrieve check on the VM before recording that specific cloud persistence test as passed.
+
+## Remaining work before a public release
+
+- Configure the proposed subdomain, reverse proxy and HTTPS; verify network rules for the intended public ports.
+- Pass the public HTTPS origin and `SESSION_COOKIE_SECURE=true` into the API through Compose. Merely adding settings to the host `.env` will not inject them unless Compose forwards them.
+- Add and test container restart policies. Docker is enabled at host boot, but Compose currently defines no automatic container restart policy.
+- Create an off-host PostgreSQL backup and verify restoration before relying on the deployment for retained data.
+- Deploy the product frontend; Swagger is currently the testing interface.
+- Add the planned classifier, retrieval and AI drafting features, with provider credentials confined to the backend and application-level usage limits.
+- Measure first-request and repeated-request latency, memory and swap activity for complete user workflows. Verify the agreed 30-second target rather than inferring it from idle memory.
+- Extend CI to build and check the image; current backend CI success does not itself verify a cloud deployment.
+
+The successful cloud ticket workflow is a deployment milestone. It does not mark the entire feasibility milestone, application specification or public launch complete.
