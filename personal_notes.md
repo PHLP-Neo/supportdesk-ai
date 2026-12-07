@@ -7,3 +7,6 @@ run the virtual environment
 
 install fastapi
 
+create main.py
+
+add health and root endpint
