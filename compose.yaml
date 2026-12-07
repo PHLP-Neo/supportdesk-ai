@@ -3,6 +3,7 @@ name: supportdesk-ai
 services:
   db:
     image: postgres:17
+    restart: unless-stopped
     environment:
       POSTGRES_DB: supportdesk
       POSTGRES_USER: supportdesk
