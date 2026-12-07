@@ -15,10 +15,15 @@ Verified through the developer's terminal output and browser checks:
 - `/health` returns `{"status":"ok"}` on the VM.
 - Through an SSH tunnel, a customer created ticket 1, titled `Oracle VM persistence check`, with HTTP 201 and retrieved it with HTTP 200.
 - A direct SQL query executed on the VM confirmed that ticket in the VM's PostgreSQL database.
+- GoDaddy DNS points `supportdesk.phlpneo.com` to the VM; public HTTP and HTTPS connectivity were demonstrated.
+- Host iptables and the attached Oracle security list allow TCP ports 80 and 443.
+- Nginx terminates HTTPS and proxies requests to the loopback API port. The developer reported the public health/Swagger and ticket workflow working.
+- Application settings were checked inside the VM's API container: the allowed origin is `https://supportdesk.phlpneo.com` and secure cookies are enabled.
+- Certbot's renewal dry run succeeded and `certbot.timer` has a scheduled run. This verifies simulated renewal and scheduling, not a completed unattended live renewal.
 
-Source commit deployed: `4f06bde` (`Run FastAPI backend alongside PostgreSQL in Compose`). The image was built on the developer's computer and transferred manually. The mutable image tag alone does not establish its source revision.
+Initial Compose source commit deployed: `4f06bde` (`Run FastAPI backend alongside PostgreSQL in Compose`). A later configuration commit enabled deployment-specific origins and secure cookies; its hash was not captured in the shared output. The image was built on the developer's computer and transferred manually. The mutable image tag alone does not establish its source revision.
 
-Not yet verified or completed: public DNS, reverse proxy, HTTPS, secure production cookie configuration, application/database restart after a VM reboot, backup restoration, frontend deployment, AI features, and full-workflow performance under the agreed 30-second response target. That target is a project preference, not a measured result or a change to the full assessment criteria.
+Not yet verified or completed: application/database restart after a VM reboot, backup restoration, frontend deployment, AI features, and full-workflow performance under the agreed 30-second response target. That target is a project preference, not a measured result or a change to the full assessment criteria.
 
 ## Host and resource decisions
 
@@ -32,7 +37,7 @@ Not yet verified or completed: public DNS, reverse proxy, HTTPS, secure producti
 | Root filesystem | Approximately 45 GB |
 | Swap | 4 GiB at `/swapfile` |
 | VM repository | `~/supportdesk-ai` |
-| Proposed hostname | `supportdesk.phlpneo.com`; configuration remains pending |
+| Public hostname | `https://supportdesk.phlpneo.com` |
 
 A1 provisioning attempts with 2 OCPUs / 12 GB and 1 OCPU / 6 GB failed with out-of-capacity errors. The micro VM was retained to continue deployment. No user-facing feature has been removed on the basis of this hardware decision. Build and training work should run on the developer's computer or CI where practical.
 
@@ -51,7 +56,7 @@ Developer browser: http://127.0.0.1:8001
 
 The host also publishes PostgreSQL at `127.0.0.1:55432`. Both published ports are loopback-only. The container's `0.0.0.0:8000` listener does not itself make the API publicly accessible through the host.
 
-The proposed public path is HTTPS -> reverse proxy -> loopback API port. It is not configured yet. Retain the existing personal website's DNS records.
+The configured public path is HTTPS -> host Nginx -> loopback API port -> PostgreSQL. The SSH tunnel remains an optional diagnostic route. The existing personal website's DNS records are separate.
 
 ## Preparing a replacement host
 
@@ -108,7 +113,7 @@ Replace the password placeholder with a new, long database password for this hos
 
 Changing `POSTGRES_PASSWORD` after database initialisation does not automatically change the existing PostgreSQL role's password. Password rotation needs a coordinated database and application update; recreating the data volume would erase data.
 
-Compose supplies `POSTGRES_HOST=db` and `POSTGRES_PORT=5432` to the API. Inside that container, `localhost` refers to itself, not the database container. Current allowed origins are `http://127.0.0.1:8001` and `http://localhost:8001`.
+Compose supplies `POSTGRES_HOST=db` and `POSTGRES_PORT=5432` to the API. Inside that container, `localhost` refers to itself, not the database container. Local default origins are `http://127.0.0.1:8001` and `http://localhost:8001`. On the VM, `.env` overrides these with the public HTTPS origin as documented below.
 
 ## Build locally and transfer the image
 
@@ -207,10 +212,110 @@ Adjust the ID to the ticket created during your check. In the recorded deploymen
 
 Local container testing also demonstrated retrieval after an API restart. Repeat the restart-and-retrieve check on the VM before recording that specific cloud persistence test as passed.
 
+## Public DNS, firewall and HTTPS
+
+GoDaddy manages the domain's DNS. Add an A record named `supportdesk` pointing to the current VM public IPv4 address (600-second TTL was used). Do not alter the personal website's `@` or `www` records. Verify the address resolves before requesting a certificate.
+
+The Oracle subnet security list has stateful ingress rules for TCP 80 and 443 from `0.0.0.0/0`, with all source ports. On this Ubuntu image, UFW was absent and the host INPUT chain ended in a REJECT rule. The following rule was inserted before that rejection, while preserving SSH access:
+
+```bash
+sudo iptables -I INPUT 5 -p tcp -m state --state NEW -m multiport --dports 80,443 -j ACCEPT
+sudo netfilter-persistent save
+sudo iptables -S INPUT
+```
+
+This insertion position matches the recorded ruleset only. On a replacement host, inspect the current rules first. Do not blindly repeat the insertion and create duplicate rules. IPv6 public access was not configured or tested.
+
+Install the host proxy and certificate tooling:
+
+```bash
+sudo apt update
+sudo apt install -y nginx certbot python3-certbot-nginx
+sudo systemctl enable --now nginx
+```
+
+For a new host, create `/etc/nginx/sites-available/supportdesk-ai` with an HTTP server block containing `listen 80;`, `server_name supportdesk.phlpneo.com;`, `root /var/www/html;` and `index index.html index.nginx-debian.html;`. Enable it with a symlink under `/etc/nginx/sites-enabled/`, validate using `sudo nginx -t`, and reload Nginx. Verify the public welcome page, then obtain a certificate:
+
+```bash
+sudo certbot --nginx -d supportdesk.phlpneo.com --redirect
+```
+
+Follow the email and terms prompts. Before connecting Nginx to the application, set these additional values in the VM's private `.env`:
+
+```dotenv
+ALLOWED_ORIGINS='["https://supportdesk.phlpneo.com"]'
+SESSION_COOKIE_SECURE=true
+```
+
+The API environment section in `compose.yaml` must forward them:
+
+```yaml
+      ALLOWED_ORIGINS: '${ALLOWED_ORIGINS:-["http://127.0.0.1:8001","http://localhost:8001"]}'
+      SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-false}"
+```
+
+Run `sudo docker compose up -d --no-build api` after updating the source and settings. Confirm them without printing secrets:
+
+```bash
+sudo docker compose exec api python -c "from backend.config import settings; print('Origins:', settings.allowed_origins); print('Secure cookie:', settings.session_cookie_secure)"
+```
+
+Replace the welcome-page root/index directives in the HTTPS server with the proxy location below, preserving Certbot's generated TLS directives. The resulting configuration supplied by the developer was:
+
+```nginx
+server {
+    server_name supportdesk.phlpneo.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:8001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    listen 443 ssl;
+    ssl_certificate /etc/letsencrypt/live/supportdesk.phlpneo.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/supportdesk.phlpneo.com/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+}
+
+server {
+    if ($host = supportdesk.phlpneo.com) {
+        return 301 https://$host$request_uri;
+    }
+    listen 80;
+    server_name supportdesk.phlpneo.com;
+    return 404;
+}
+```
+
+This is the post-certificate configuration, not a bootstrap file: its certificate and TLS include files must already exist. Certificate file paths are safe to record; private-key contents must never be committed.
+
+Validate and reload after edits:
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+Verify `https://supportdesk.phlpneo.com/health` and `/docs`, then log in, create a ticket and retrieve it through the public HTTPS address. With secure cookies enabled and only the public HTTPS origin allowed, the earlier plain-HTTP SSH-tunnel login workflow is no longer the deployment acceptance path. Use the public address for browser authentication checks.
+
+Nginx supplies forwarded headers, but trusted proxy handling inside Uvicorn has not been explicitly configured or verified. Check generated redirects, request scheme and client-address handling before depending on them; the successful endpoint workflow alone does not establish this behaviour.
+
+Certificate renewal checks:
+
+```bash
+sudo certbot renew --dry-run
+systemctl list-timers --all | grep certbot
+```
+
+The recorded dry run reported all simulated renewals succeeded. The timer listed a future run for `certbot.service`.
+
 ## Remaining work before a public release
 
-- Configure the proposed subdomain, reverse proxy and HTTPS; verify network rules for the intended public ports.
-- Pass the public HTTPS origin and `SESSION_COOKIE_SECURE=true` into the API through Compose. Merely adding settings to the host `.env` will not inject them unless Compose forwards them.
 - Add and test container restart policies. Docker is enabled at host boot, but Compose currently defines no automatic container restart policy.
 - Create an off-host PostgreSQL backup and verify restoration before relying on the deployment for retained data.
 - Deploy the product frontend; Swagger is currently the testing interface.
