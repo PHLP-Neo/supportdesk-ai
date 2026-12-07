@@ -1,0 +1,140 @@
+from datetime import datetime
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from backend.database import Base
+
+
+class Organisation(Base):
+    __tablename__ = "organisations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "organisation_id",
+            "id",
+            name="uq_users_organisation_id",
+        ),
+        CheckConstraint(
+            "role IN ('customer', 'agent', 'admin')",
+            name="ck_users_role",
+        ),
+        CheckConstraint(
+            "email = lower(email)",
+            name="ck_users_email_lowercase",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"),
+        index=True,
+    )
+    email: Mapped[str] = mapped_column(String(320), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(
+        String(20),
+        server_default="customer",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+
+class Ticket(Base):
+    __tablename__ = "tickets"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organisation_id", "created_by_id"],
+            ["users.organisation_id", "users.id"],
+            name="fk_tickets_creator_organisation",
+        ),
+        ForeignKeyConstraint(
+            ["organisation_id", "assigned_to_id"],
+            ["users.organisation_id", "users.id"],
+            name="fk_tickets_assignee_organisation",
+        ),
+        CheckConstraint(
+            "status IN ('open', 'in_progress', 'resolved')",
+            name="ck_tickets_status",
+        ),
+        CheckConstraint(
+            "priority IN ('low', 'normal', 'high', 'urgent')",
+            name="ck_tickets_priority",
+        ),
+        CheckConstraint(
+            "category IN ('bug', 'feature', 'question', 'documentation')",
+            name="ck_tickets_category",
+        ),
+        CheckConstraint(
+            "length(trim(title)) > 0",
+            name="ck_tickets_title_not_empty",
+        ),
+        CheckConstraint(
+            "length(description) <= 20000",
+            name="ck_tickets_description_length",
+        ),
+        CheckConstraint(
+            "version > 0",
+            name="ck_tickets_version_positive",
+        ),
+        Index(
+            "ix_tickets_organisation_status_created",
+            "organisation_id",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"),
+    )
+    created_by_id: Mapped[int] = mapped_column()
+    assigned_to_id: Mapped[int | None] = mapped_column()
+
+    title: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text)
+    category: Mapped[str | None] = mapped_column(String(30))
+    priority: Mapped[str] = mapped_column(
+        String(20),
+        server_default="normal",
+    )
+    status: Mapped[str] = mapped_column(
+        String(20),
+        server_default="open",
+    )
+    version: Mapped[int] = mapped_column(server_default="1")
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
