@@ -20,6 +20,7 @@ services:
   api:
     build: .
     image: supportdesk-ai:dev
+    restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_HOST: db
