@@ -1,0 +1,216 @@
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.models import Ticket
+
+TICKETS_URL = "/api/v1/tickets"
+ORIGIN = "http://127.0.0.1:8000"
+
+
+def sign_in(client, account):
+    response = client.post(
+        "/api/v1/auth/login",
+        headers={"Origin": ORIGIN},
+        json={
+            "email": account["email"],
+            "password": account["password"],
+        },
+    )
+    assert response.status_code == 200
+
+
+def make_ticket(client, title="Example issue"):
+    response = client.post(
+        TICKETS_URL,
+        headers={"Origin": ORIGIN},
+        json={"title": title, "description": "Details of the issue."},
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("GET", TICKETS_URL),
+        ("GET", f"{TICKETS_URL}/1"),
+        ("POST", TICKETS_URL),
+    ],
+)
+def test_ticket_endpoints_require_login(client, method, path):
+    response = client.request(
+        method,
+        path,
+        headers={"Origin": ORIGIN},
+        json=(
+            {"title": "Example", "description": "Details"} if method == "POST" else None
+        ),
+    )
+    assert response.status_code == 401
+
+
+def test_creation_persists_authenticated_ownership(client, test_account, db_connection):
+    sign_in(client, test_account)
+    ticket = make_ticket(client)
+
+    assert ticket["created_by_id"] == test_account["id"]
+    assert ticket["organisation_id"] == test_account["organisation_id"]
+    assert ticket["status"] == "open"
+    assert ticket["priority"] == "normal"
+    assert ticket["assigned_to_id"] is None
+
+    with Session(bind=db_connection) as session:
+        stored = session.get(Ticket, ticket["id"])
+        assert stored is not None
+        assert stored.title == "Example issue"
+        assert stored.created_by_id == test_account["id"]
+
+
+def test_customer_can_retrieve_own_ticket(client, test_account):
+    sign_in(client, test_account)
+    ticket = make_ticket(client)
+
+    response = client.get(f"{TICKETS_URL}/{ticket['id']}")
+
+    assert response.status_code == 200
+    assert response.json() == ticket
+
+
+@pytest.mark.parametrize(
+    "viewer",
+    [
+        "other_customer",
+        "foreign_customer",
+        "foreign_agent",
+        "foreign_admin",
+    ],
+)
+def test_unauthorised_accounts_cannot_read_or_list_ticket(
+    client, ticket_accounts, viewer
+):
+    sign_in(client, ticket_accounts["owner"])
+    ticket = make_ticket(client)
+
+    sign_in(client, ticket_accounts[viewer])
+
+    response = client.get(f"{TICKETS_URL}/{ticket['id']}")
+    assert response.status_code == 404
+
+    response = client.get(TICKETS_URL)
+    assert response.status_code == 200
+    assert ticket["id"] not in {item["id"] for item in response.json()}
+
+
+@pytest.mark.parametrize("viewer", ["agent", "admin"])
+def test_staff_can_access_only_their_organisations_tickets(
+    client, ticket_accounts, viewer
+):
+    sign_in(client, ticket_accounts["owner"])
+    first = make_ticket(client, "First customer's issue")
+
+    sign_in(client, ticket_accounts["other_customer"])
+    second = make_ticket(client, "Second customer's issue")
+
+    sign_in(client, ticket_accounts["foreign_customer"])
+    foreign = make_ticket(client, "Other organisation's issue")
+
+    sign_in(client, ticket_accounts[viewer])
+
+    response = client.get(TICKETS_URL)
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()} == {first["id"], second["id"]}
+
+    for ticket in [first, second]:
+        response = client.get(f"{TICKETS_URL}/{ticket['id']}")
+        assert response.status_code == 200
+
+    response = client.get(f"{TICKETS_URL}/{foreign['id']}")
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("organisation_id", 999),
+        ("created_by_id", 999),
+        ("status", "resolved"),
+    ],
+)
+def test_server_controlled_fields_are_rejected(
+    client, test_account, db_connection, field, value
+):
+    sign_in(client, test_account)
+
+    response = client.post(
+        TICKETS_URL,
+        headers={"Origin": ORIGIN},
+        json={
+            "title": "Example",
+            "description": "Details",
+            field: value,
+        },
+    )
+
+    assert response.status_code == 422
+
+    with Session(bind=db_connection) as session:
+        assert session.scalar(select(Ticket.id).limit(1)) is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"title": "   ", "description": "Details"},
+        {"title": "Example", "description": "\t\n"},
+        {"title": "x" * 201, "description": "Details"},
+        {"title": "Example", "description": "x" * 20001},
+    ],
+)
+def test_invalid_ticket_text_is_rejected(client, test_account, payload):
+    sign_in(client, test_account)
+
+    response = client.post(
+        TICKETS_URL,
+        headers={"Origin": ORIGIN},
+        json=payload,
+    )
+
+    assert response.status_code == 422
+
+
+def test_listing_has_stable_pagination_and_validates_bounds(client, test_account):
+    sign_in(client, test_account)
+    tickets = [make_ticket(client, f"Issue {number}") for number in range(3)]
+    expected_ids = [ticket["id"] for ticket in reversed(tickets)]
+
+    first_page = client.get(TICKETS_URL, params={"limit": 2})
+    second_page = client.get(
+        TICKETS_URL,
+        params={"limit": 2, "offset": 2},
+    )
+
+    assert first_page.status_code == 200
+    assert second_page.status_code == 200
+
+    received_ids = [item["id"] for item in first_page.json() + second_page.json()]
+    assert received_ids == expected_ids
+
+    assert client.get(TICKETS_URL, params={"limit": 101}).status_code == 422
+
+    assert client.get(TICKETS_URL, params={"offset": -1}).status_code == 422
+
+
+@pytest.mark.parametrize("origin", [None, "https://attacker.example"])
+def test_ticket_creation_requires_trusted_origin(client, test_account, origin):
+    sign_in(client, test_account)
+    headers = {} if origin is None else {"Origin": origin}
+
+    response = client.post(
+        TICKETS_URL,
+        headers=headers,
+        json={"title": "Example", "description": "Details"},
+    )
+
+    assert response.status_code == 403
+    assert client.get(TICKETS_URL).json() == []

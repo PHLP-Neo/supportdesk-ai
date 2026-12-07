@@ -76,3 +76,47 @@ def client(db_connection, test_account):
             yield test_client
     finally:
         app.dependency_overrides = previous_overrides
+
+
+@pytest.fixture
+def ticket_accounts(db_connection, test_account):
+    accounts = {"owner": test_account}
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as session:
+        other_organisation = Organisation(name="Other test organisation")
+        session.add(other_organisation)
+        session.flush()
+
+        definitions = [
+            ("other_customer", test_account["organisation_id"], "customer"),
+            ("agent", test_account["organisation_id"], "agent"),
+            ("admin", test_account["organisation_id"], "admin"),
+            ("foreign_customer", other_organisation.id, "customer"),
+            ("foreign_agent", other_organisation.id, "agent"),
+            ("foreign_admin", other_organisation.id, "admin"),
+        ]
+
+        for key, organisation_id, role in definitions:
+            user = User(
+                organisation_id=organisation_id,
+                email=f"tickets-{key}@example.com",
+                password_hash=hash_password(test_account["password"]),
+                role=role,
+            )
+            session.add(user)
+            session.flush()
+
+            accounts[key] = {
+                "id": user.id,
+                "organisation_id": organisation_id,
+                "email": user.email,
+                "role": role,
+                "password": test_account["password"],
+            }
+
+        session.commit()
+
+    return accounts

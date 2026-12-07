@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse
 
 from backend.auth import router as auth_router
 from backend.config import settings
+from backend.tickets import router as tickets_router
 
 app = FastAPI()
 
@@ -23,6 +24,7 @@ async def check_request_origin(request: Request, call_next):
 
 app.include_router(auth_router)
 
+app.include_router(tickets_router)
 
 @app.get("/health")
 def health():
