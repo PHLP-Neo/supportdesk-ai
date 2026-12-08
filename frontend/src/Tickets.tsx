@@ -61,7 +61,7 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
 
     return (
         <section>
-            <h2>Tickets</h2>
+            <h2 className="h4 mb-4">Tickets</h2>
 
             <CreateTicket
                 onCreated={() => loadPage(0)}
@@ -79,6 +79,7 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
 
             <button
                 type="button"
+                className="btn btn-outline-light mb-3"
                 disabled={loading}
                 onClick={() => loadPage(offset)}
             >
@@ -88,18 +89,28 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
             {loading ? (
                 <p role="status">Loading tickets…</p>
             ) : error ? (
-                <p role="alert">{error}</p>
+                <p className="alert alert-danger" role="alert">{error}</p>
             ) : tickets.length === 0 ? (
-                <p>No tickets on this page.</p>
+                <p className="app-panel text-body-secondary">No tickets on this page.</p>
             ) : (
-                <ul>
+                <ul className="list-unstyled d-grid gap-3">
                     {tickets.map((ticket) => (
-                        <li key={ticket.id}>
-                            <strong>#{ticket.id}: {ticket.title}</strong>
-                            <p>Status: {ticket.status}</p>
-                            <p>Priority: {ticket.priority}</p>
+                        <li key={ticket.id} className="app-panel">
+                            <strong className="h6 d-block mb-3">
+                                #{ticket.id}: {ticket.title}
+                            </strong>
+
+                            <p className="text-body-secondary mb-1">
+                                Status: {ticket.status}
+                            </p>
+
+                            <p className="text-body-secondary mb-3">
+                                Priority: {ticket.priority}
+                            </p>
+
                             <button
                                 type="button"
+                                className="btn btn-outline-light btn-sm"
                                 onClick={() => setSelectedTicketId(ticket.id)}
                             >
                                 View details
@@ -109,9 +120,13 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
                 </ul>
             )}
 
-            <nav aria-label="Ticket pages">
+            <nav 
+                aria-label="Ticket pages"
+                className="d-flex align-items-center flex-wrap gap-3 mt-4"
+            >
                 <button
                     type="button"
+                    className="btn btn-outline-light"
                     disabled={loading || offset === 0}
                     onClick={() => loadPage(Math.max(0, offset - PAGE_SIZE))}
                 >
@@ -122,6 +137,7 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
 
                 <button
                     type="button"
+                    className="btn btn-outline-light"
                     disabled={loading || Boolean(error) || tickets.length < PAGE_SIZE}
                     onClick={() => loadPage(offset + PAGE_SIZE)}
                 >

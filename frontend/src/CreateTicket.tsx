@@ -60,23 +60,25 @@ export default function CreateTicket({
 
     return (
         <form
+            className="app-panel my-4"
             onSubmit={(event) => {
                 event.preventDefault()
                 void handleSubmit()
             }}
         >
-            <h3>Create a ticket</h3>
+            <h3 className="h5 mb-4">Create a ticket</h3>
 
-            {error && <p role="alert">{error}</p>}
-            {success && <p role="status">{success}</p>}
+            {error && <p className="alert alert-danger" role="alert">{error}</p>}
+            {success && <p className="alert alert-success" role="status">{success}</p>}
 
             <fieldset disabled={busy}>
-                <legend>Ticket details</legend>
+                <legend className="visually-hidden">Ticket details</legend>
 
                 <p>
-                    <label>
+                    <label className="form-label d-block">
                         Title
                         <input
+                            className="form-control"
                             value={title}
                             onChange={(event) => setTitle(event.target.value)}
                             maxLength={200}
@@ -86,9 +88,10 @@ export default function CreateTicket({
                 </p>
 
                 <p>
-                    <label>
+                    <label className="form-label d-block">
                         Description
                         <textarea
+                            className="form-control"
                             value={description}
                             onChange={(event) => setDescription(event.target.value)}
                             maxLength={20000}
@@ -98,7 +101,7 @@ export default function CreateTicket({
                     </label>
                 </p>
 
-                <button type="submit">
+                <button type="submit" className="btn btn-light">
                     {busy ? 'Creating…' : 'Create ticket'}
                 </button>
             </fieldset>

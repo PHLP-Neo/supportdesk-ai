@@ -51,37 +51,41 @@ export default function TicketDetail({
     }, [ticketId, onSessionExpired])
 
     return (
-        <section aria-label="Ticket details">
-            <h3>Ticket details</h3>
+        <section aria-label="Ticket details" className="app-panel my-4">
+            <h3 className="h5 mb-3">Ticket details</h3>
 
-            <button type="button" onClick={onClose}>
+            <button
+                type="button"
+                className="btn btn-outline-light btn-sm mb-3"
+                onClick={onClose}
+            >
                 Close details
             </button>
 
             {loading ? (
                 <p role="status">Loading ticket…</p>
             ) : error ? (
-                <p role="alert">{error}</p>
+                <p className="alert alert-danger" role="alert">{error}</p>
             ) : ticket ? (
                 <>
-                    <h4>#{ticket.id}: {ticket.title}</h4>
+                    <h4 className="h5 mt-3">#{ticket.id}: {ticket.title}</h4>
 
                     <p style={{ whiteSpace: 'pre-wrap' }}>
                         {ticket.description}
                     </p>
 
-                    <dl>
-                        <dt>Status</dt>
-                        <dd>{ticket.status}</dd>
+                    <dl className="row mb-0">
+                        <dt className="col-sm-3 text-body-secondary">Status</dt>
+                        <dd className="col-sm-9">{ticket.status}</dd>
 
-                        <dt>Priority</dt>
-                        <dd>{ticket.priority}</dd>
+                        <dt className="col-sm-3 text-body-secondary">Priority</dt>
+                        <dd className="col-sm-9">{ticket.priority}</dd>
 
-                        <dt>Category</dt>
-                        <dd>{ticket.category ?? 'Not classified'}</dd>
+                        <dt className="col-sm-3 text-body-secondary">Category</dt>
+                        <dd className="col-sm-9">{ticket.category ?? 'Not classified'}</dd>
 
-                        <dt>Created</dt>
-                        <dd>
+                        <dt className="col-sm-3 text-body-secondary">Created</dt>
+                        <dd className="col-sm-9">
                             <time dateTime={ticket.created_at}>
                                 {new Date(ticket.created_at).toLocaleString()}
                             </time>

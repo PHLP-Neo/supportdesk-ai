@@ -85,14 +85,14 @@ export default function App() {
   }
 
   return (
-    <main>
-      <h1>SupportDesk AI</h1>
+    <main className="container py-5">
+      <h1 className="display-5 fw-bold mb-4">SupportDesk AI</h1>
 
-      {error && <p role="alert">{error}</p>}
+      {error && <p className="alert alert-danger" role="alert">{error}</p>}
 
       {user ? (
         <section>
-          <h2>Signed in</h2>
+          <h2 className="h4 mb-4">Signed in</h2>
           <p>{user.email}</p>
           <p>Role: {user.role}</p>
 
@@ -100,6 +100,7 @@ export default function App() {
             type="button"
             onClick={handleLogout}
             disabled={busy}
+            className="btn btn-outline-light mb-4"
           >
             {busy ? 'Signing out…' : 'Sign out'}
           </button>
@@ -109,23 +110,25 @@ export default function App() {
           />
         </section>
       ) : (
-        <form
-          onSubmit={(event) => {
+          <form
+            className="app-panel login-panel"
+            onSubmit={(event) => {
             event.preventDefault()
             void handleLogin()
           }}
         >
-          <h2>Sign in</h2>
+          <h2 className="h4 mb-4">Sign in</h2>
 
           <fieldset disabled={busy}>
-            <legend>Account details</legend>
+              <legend className="visually-hidden">Account details</legend>
 
             <p>
-              <label>
+              <label className="form-label d-block">
                 Email
                 <input
                   type="email"
                   autoComplete="username"
+                  className="form-control"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   required
@@ -134,11 +137,12 @@ export default function App() {
             </p>
 
             <p>
-              <label>
+              <label className="form-label d-block">
                 Password
                 <input
                   type="password"
                   autoComplete="current-password"
+                  className="form-control"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   required
@@ -146,7 +150,7 @@ export default function App() {
               </label>
             </p>
 
-            <button type="submit">
+            <button type="submit" className="btn btn-light w-100">
               {busy ? 'Signing in…' : 'Sign in'}
             </button>
           </fieldset>
