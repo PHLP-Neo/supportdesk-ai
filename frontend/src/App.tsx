@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from './api'
 import type { User } from './api'
 import './App.css'
+import Tickets from './Tickets'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error
@@ -16,6 +17,10 @@ export default function App() {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const handleSessionExpired = useCallback(() => {
+    setUser(null)
+    setError('Your session has expired. Please sign in again.')
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -98,6 +103,10 @@ export default function App() {
           >
             {busy ? 'Signing out…' : 'Sign out'}
           </button>
+          <Tickets
+            key={user.id}
+            onSessionExpired={handleSessionExpired}
+          />
         </section>
       ) : (
         <form

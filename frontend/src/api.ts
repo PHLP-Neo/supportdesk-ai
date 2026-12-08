@@ -5,6 +5,26 @@ export type User = {
     role: 'customer' | 'agent' | 'admin'
 }
 
+export type Ticket = {
+    id: number
+    organisation_id: number
+    created_by_id: number
+    assigned_to_id: number | null
+    title: string
+    description: string
+    category: string | null
+    priority: string
+    status: string
+    version: number
+    created_at: string
+    updated_at: string
+}
+
+export type TicketCreate = {
+    title: string
+    description: string
+  }
+
 export class ApiError extends Error {
     status: number
 
@@ -53,4 +73,14 @@ export const api = {
         request<User>('/auth/login', 'POST', { email, password }),
 
     logout: () => request<void>('/auth/logout', 'POST'),
+
+    listTickets: (offset = 0, limit = 20) =>
+        request<Ticket[]>(`/tickets?offset=${offset}&limit=${limit}`),
+
+    getTicket: (ticketId: number) =>
+        request<Ticket>(`/tickets/${ticketId}`),
+
+    createTicket: (ticket: TicketCreate) =>
+        request<Ticket>('/tickets', 'POST', ticket),
+
   }
