@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from './api'
 import type { Ticket } from './api'
-import CreateTicket from './CreateTickets'
+import CreateTicket from './CreateTicket'
+import TicketDetail from './TicketDetail'
+
 
 const PAGE_SIZE = 20
 
@@ -15,6 +17,7 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState('')
     const [refresh, setRefresh] = useState(0)
+    const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null)
 
     useEffect(() => {
         let active = true
@@ -65,6 +68,15 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
                 onSessionExpired={onSessionExpired}
             />
 
+            {selectedTicketId !== null && (
+                <TicketDetail
+                    key={selectedTicketId}
+                    ticketId={selectedTicketId}
+                    onClose={() => setSelectedTicketId(null)}
+                    onSessionExpired={onSessionExpired}
+                />
+            )}
+
             <button
                 type="button"
                 disabled={loading}
@@ -86,6 +98,12 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
                             <strong>#{ticket.id}: {ticket.title}</strong>
                             <p>Status: {ticket.status}</p>
                             <p>Priority: {ticket.priority}</p>
+                            <button
+                                type="button"
+                                onClick={() => setSelectedTicketId(ticket.id)}
+                            >
+                                View details
+                            </button>
                         </li>
                     ))}
                 </ul>
