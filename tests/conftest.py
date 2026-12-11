@@ -6,7 +6,7 @@ from backend.database import engine, get_db
 from backend.main import app
 from backend.models import Organisation, User
 from backend.security import hash_password
-
+from backend.config import settings
 
 @pytest.fixture
 def db_connection():
@@ -57,7 +57,18 @@ def test_account(db_connection):
 
 
 @pytest.fixture
-def client(db_connection, test_account):
+def client(db_connection, test_account, monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "allowed_origins",
+        ["http://127.0.0.1:8000"],
+    )
+    monkeypatch.setattr(
+        settings,
+        "session_cookie_secure",
+        False,
+    )
+
     def override_get_db():
         with Session(
             bind=db_connection,

@@ -4,7 +4,7 @@ Last updated: 8 December 2026 (Asia/Shanghai).
 
 ## Current status
 
-This is an intermediate backend deployment, not a completed public product release.
+This is an intermediate public release with a React customer UI and FastAPI backend. It does not yet implement the complete project specification.
 
 Verified through the developer's terminal output and browser checks:
 
@@ -20,10 +20,12 @@ Verified through the developer's terminal output and browser checks:
 - Nginx terminates HTTPS and proxies requests to the loopback API port. The developer reported the public health/Swagger and ticket workflow working.
 - Application settings were checked inside the VM's API container: the allowed origin is `https://supportdesk.phlpneo.com` and secure cookies are enabled.
 - Certbot's renewal dry run succeeded and `certbot.timer` has a scheduled run. This verifies simulated renewal and scheduling, not a completed unattended live renewal.
+- React/TypeScript frontend deployed as static files served by Nginx at the public root URL, using Bootstrap 5.3.8 and the personal website's charcoal theme.
+- After deployment, the developer confirmed login, ticket creation through the product UI, detail retrieval, persistence after browser refresh, and logout. The supplied screenshot also shows the signed-in customer and an existing VM ticket in the product UI. This is a manual acceptance check, not an automated browser test or a latency measurement.
 
 Initial Compose source commit deployed: `4f06bde` (`Run FastAPI backend alongside PostgreSQL in Compose`). A later configuration commit enabled deployment-specific origins and secure cookies; its hash was not captured in the shared output. The image was built on the developer's computer and transferred manually. The mutable image tag alone does not establish its source revision.
 
-Not yet verified or completed: backup restoration, frontend deployment, AI features, and full-workflow performance under the agreed 30-second response target. That target is a project preference, not a measured result or a change to the full assessment criteria.
+Not yet verified or completed: backup restoration, AI features, and full-workflow performance under the agreed 30-second response target. That target is a project preference, not a measured result or a change to the full assessment criteria. The frontend release commit and static-artifact checksum have not been captured in the shared output.
 
 ## Host and resource decisions
 
@@ -56,7 +58,7 @@ Developer browser: http://127.0.0.1:8001
 
 The host also publishes PostgreSQL at `127.0.0.1:55432`. Both published ports are loopback-only. The container's `0.0.0.0:8000` listener does not itself make the API publicly accessible through the host.
 
-The configured public path is HTTPS -> host Nginx -> loopback API port -> PostgreSQL. The SSH tunnel remains an optional diagnostic route. The existing personal website's DNS records are separate.
+The configured public paths are HTTPS -> host Nginx -> frontend static files for the UI, and HTTPS -> host Nginx -> loopback API port -> PostgreSQL for `/api/` requests. Health and API documentation requests are also proxied. The SSH tunnel remains an optional diagnostic route. The existing personal website's DNS records are separate.
 
 ## Preparing a replacement host
 
@@ -260,7 +262,7 @@ Run `sudo docker compose up -d --no-build api` after updating the source and set
 sudo docker compose exec api python -c "from backend.config import settings; print('Origins:', settings.allowed_origins); print('Secure cookie:', settings.session_cookie_secure)"
 ```
 
-Replace the welcome-page root/index directives in the HTTPS server with the proxy location below, preserving Certbot's generated TLS directives. The resulting configuration supplied by the developer was:
+For the initial backend-only deployment, the welcome-page root/index directives were replaced with the proxy location below, preserving Certbot's generated TLS directives. The following is the historical backend-only configuration supplied by the developer; use the later frontend configuration when deploying the current product UI:
 
 ```nginx
 server {
@@ -335,11 +337,94 @@ Then check the public HTTPS health endpoint, log in through Swagger and retrieve
 
 Compose startup ordering is not an ongoing readiness guarantee. During host boot, allow time for the database and API to become ready and inspect logs if requests fail.
 
-## Remaining work before a public release
+## Frontend build and deployment (manual acceptance passed)
+
+The UI supports login/logout, restoration of an existing session, paginated accessible tickets, ticket creation, and authenticated detail retrieval. React controls behaviour; only Bootstrap's CSS is imported. The frontend uses relative `/api/v1` URLs, so production requests use the same HTTPS origin as the UI. No API keys or database credentials belong in frontend code or build-time variables.
+
+Local development uses Vite at `http://127.0.0.1:5173` with an `/api` proxy to the local API at port 8001. The local root `.env` must allow the frontend development origin and set `SESSION_COOKIE_SECURE=false`; the VM retains the public HTTPS origin and `true`. Do not replace VM settings with local development settings.
+
+From the local repository root, after committing and pushing the intended source:
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend run build
+npm --prefix frontend run lint
+tar -czf /tmp/supportdesk-frontend.tar.gz -C frontend/dist .
+scp -i "/c/path/to/private-key" /tmp/supportdesk-frontend.tar.gz ubuntu@<VM_PUBLIC_IP>:~/
+```
+
+Run on the VM in one shell, stopping on errors:
+
+```bash
+release_dir="/var/www/supportdesk-ai/releases/$(date -u +%Y%m%dT%H%M%SZ)"
+sudo mkdir -p "$release_dir"
+sudo tar -xzf ~/supportdesk-frontend.tar.gz -C "$release_dir" --no-same-owner
+sudo chmod -R u=rwX,go=rX "$release_dir"
+ls "$release_dir"
+```
+
+Confirm `index.html` and `assets` exist before updating the serving path. For later deployments, record the previous symlink target so a failed frontend release can be rolled back to a retained release directory.
+
+```bash
+sudo ln -sfnT "$release_dir" /var/www/supportdesk-ai/current
+```
+
+The frontend deployment instructions replaced `/etc/nginx/sites-available/supportdesk-ai` with this configuration, retaining the existing certificate paths:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name supportdesk.phlpneo.com;
+
+    ssl_certificate /etc/letsencrypt/live/supportdesk.phlpneo.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/supportdesk.phlpneo.com/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    root /var/www/supportdesk-ai/current;
+    index index.html;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:8001;
+    }
+
+    location ~ ^/(health|docs|redoc|openapi\.json)(/|$) {
+        proxy_pass http://127.0.0.1:8001;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+server {
+    listen 80;
+    server_name supportdesk.phlpneo.com;
+    return 301 https://supportdesk.phlpneo.com$request_uri;
+}
+```
+
+Validate using `sudo nginx -t` and reload with `sudo systemctl reload nginx` only after validation succeeds. The VM does not run Node.js or Vite to serve the frontend; build work remains local.
+
+Acceptance check at `https://supportdesk.phlpneo.com` using VM demo credentials:
+
+1. Log in through the product UI.
+2. Create a ticket titled `First public UI ticket` with a description.
+3. Open its details.
+4. Refresh the browser and confirm the ticket remains available.
+5. Sign out and confirm the login form returns.
+
+The developer confirmed this workflow on 8 December 2026 (Asia/Shanghai). The exact new ticket ID was not supplied, so no ID is asserted here. This completes the planned customer-creates-a-persistent-ticket-through-the-deployed-UI checkpoint. The earlier reboot check was performed before the frontend deployment; post-deployment frontend reboot recovery has not been separately retested.
+
+## Remaining work toward the full project release
 
 - Retain `restart: unless-stopped` on both Compose services. Both actual container policies were inspected, and automatic recovery after a VM reboot was verified. A deliberately stopped container remains stopped under this policy.
 - Create an off-host PostgreSQL backup and verify restoration before relying on the deployment for retained data.
-- Deploy the product frontend; Swagger is currently the testing interface.
 - Add the planned classifier, retrieval and AI drafting features, with provider credentials confined to the backend and application-level usage limits.
 - Measure first-request and repeated-request latency, memory and swap activity for complete user workflows. Verify the agreed 30-second target rather than inferring it from idle memory.
 - Extend CI to build and check the image; current backend CI success does not itself verify a cloud deployment.

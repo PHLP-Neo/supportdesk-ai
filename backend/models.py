@@ -67,6 +67,11 @@ class Ticket(Base):
     __tablename__ = "tickets"
 
     __table_args__ = (
+        UniqueConstraint(
+            "organisation_id",
+            "id",
+            name="uq_tickets_organisation_id",
+        ),
         ForeignKeyConstraint(
             ["organisation_id", "created_by_id"],
             ["users.organisation_id", "users.id"],
@@ -158,4 +163,56 @@ class LoginSession(Base):
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         index=True,
+    )
+
+
+class Comment(Base):
+    __tablename__ = "comments"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organisation_id", "ticket_id"],
+            ["tickets.organisation_id", "tickets.id"],
+            name="fk_comments_ticket_organisation",
+        ),
+        ForeignKeyConstraint(
+            ["organisation_id", "author_id"],
+            ["users.organisation_id", "users.id"],
+            name="fk_comments_author_organisation",
+        ),
+        CheckConstraint(
+            "length(trim(body)) > 0",
+            name="ck_comments_body_not_empty",
+        ),
+        CheckConstraint(
+            "length(body) <= 20000",
+            name="ck_comments_body_length",
+        ),
+        Index(
+            "ix_comments_organisation_ticket_created",
+            "organisation_id",
+            "ticket_id",
+            "created_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"),
+    )
+
+    ticket_id: Mapped[int] = mapped_column()
+    author_id: Mapped[int] = mapped_column()
+
+    body: Mapped[str] = mapped_column(Text)
+
+    is_internal: Mapped[bool] = mapped_column(
+        server_default="false",
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
     )
