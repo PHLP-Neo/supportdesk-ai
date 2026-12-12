@@ -3,11 +3,13 @@ import { api, ApiError } from './api'
 import type { Ticket, User } from './api'
 import Comments from './Comments'
 import TicketHistory from './TicketHistory'
+import TicketEditor from './TicketEditor'
 
 type TicketDetailProps = {
     ticketId: number
     role: User['role']
     onClose: () => void
+    onUpdated: (ticket: Ticket) => void
     onSessionExpired: () => void
 }
 
@@ -15,6 +17,7 @@ export default function TicketDetail({
     ticketId,
     role,
     onClose,
+    onUpdated,
     onSessionExpired,
 }: TicketDetailProps) {
     const [ticket, setTicket] = useState<Ticket | null>(null)
@@ -53,6 +56,11 @@ export default function TicketDetail({
             active = false
         }
     }, [ticketId, onSessionExpired])
+
+    function handleUpdated(updated: Ticket) {
+        setTicket(updated)
+        onUpdated(updated)
+    }
 
     return (
         <section aria-label="Ticket details" className="app-panel my-4">
@@ -114,6 +122,14 @@ export default function TicketDetail({
                                 {new Date(ticket.created_at).toLocaleString()}
                             </time>
                         </dd>
+                        {(role === 'agent' || role === 'admin') && (
+                            <TicketEditor
+                                key={`${ticket.id}-${ticket.version}`}
+                                ticket={ticket}
+                                onUpdated={handleUpdated}
+                                onSessionExpired={onSessionExpired}
+                            />
+                        )}
                     </dl>
                     <Comments
                         key={ticket.id}

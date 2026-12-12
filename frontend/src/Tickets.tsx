@@ -63,6 +63,14 @@ export default function Tickets({
         setRefresh((value) => value + 1)
     }
 
+    function handleTicketUpdated(updated: Ticket) {
+        setTickets((current) => current.map(
+            (ticket) => ticket.id === updated.id
+                ? updated
+                : ticket,
+        ))
+    }
+
     return (
         <section>
             <h2 className="h4 mb-4">Tickets</h2>
@@ -78,6 +86,7 @@ export default function Tickets({
                     ticketId={selectedTicketId}
                     role={role}
                     onClose={() => setSelectedTicketId(null)}
+                    onUpdated={handleTicketUpdated}
                     onSessionExpired={onSessionExpired}
                 />
             )}
