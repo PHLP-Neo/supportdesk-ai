@@ -67,6 +67,13 @@ class TicketAuditResponse(BaseModel):
     created_at: datetime
 
 
+class TicketAssigneeResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+
+
 class TicketUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -386,6 +393,39 @@ def list_ticket_history(
             TicketAuditEvent.ticket_id == ticket.id,
         )
         .order_by(TicketAuditEvent.version_after.asc())
+        .offset(offset)
+        .limit(limit)
+    )
+
+    return db.scalars(statement).all()
+
+
+@router.get(
+    "/{ticket_id}/assignees",
+    response_model=list[TicketAssigneeResponse],
+)
+def list_ticket_assignees(
+    ticket_id: Annotated[int, Path(gt=0)],
+    user: CurrentUser,
+    db: Db,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    get_visible_ticket(ticket_id, user, db)
+
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Only staff can list eligible assignees",
+        )
+
+    statement = (
+        select(User)
+        .where(
+            User.organisation_id == user.organisation_id,
+            User.role == "agent",
+        )
+        .order_by(User.email.asc(), User.id.asc())
         .offset(offset)
         .limit(limit)
     )
