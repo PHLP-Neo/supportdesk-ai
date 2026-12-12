@@ -1,7 +1,38 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from './api'
-import type { Ticket, TicketAssignee } from './api'
+import type {
+    Ticket,
+    TicketAssignee,
+    TicketCategory,
+    TicketPriority,
+    TicketStatus,
+    TicketUpdate,
+} from './api'
+
+const PRIORITIES: TicketPriority[] = [
+    'low',
+    'normal',
+    'high',
+    'urgent',
+]
+
+const CATEGORIES: TicketCategory[] = [
+    'bug',
+    'feature',
+    'question',
+    'documentation',
+]
+
+const NEXT_STATUS: Record<TicketStatus, TicketStatus> = {
+    open: 'in_progress',
+    in_progress: 'resolved',
+    resolved: 'open',
+}
+
+function displayLabel(value: string): string {
+    return value.replaceAll('_', ' ')
+}
 
 type TicketEditorProps = {
     ticket: Ticket
@@ -20,6 +51,17 @@ export default function TicketEditor({
             ? ''
             : String(ticket.assigned_to_id),
     )
+
+    const [priority, setPriority] = useState<TicketPriority>(
+        ticket.priority,
+    )
+    const [category, setCategory] = useState<TicketCategory | ''>(
+        ticket.category ?? '',
+    )
+    const [status, setStatus] = useState<TicketStatus>(
+        ticket.status,
+    )
+
     const [loading, setLoading] = useState(true)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
@@ -84,12 +126,17 @@ export default function TicketEditor({
         ? null
         : Number(assignedTo)
 
+    const categoryValue = category === '' ? null : category
+
     const unchanged = assignedToId === ticket.assigned_to_id
+        && priority === ticket.priority
+        && categoryValue === ticket.category
+        && status === ticket.status
 
     const currentAgentMissing = ticket.assigned_to_id !== null
         && !agents.some(
             (agent) => agent.id === ticket.assigned_to_id,
-        )
+    )
 
     async function handleSubmit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault()
@@ -100,10 +147,30 @@ export default function TicketEditor({
         setError('')
 
         try {
-            const updated = await api.updateTicket(ticket.id, {
+            const update: TicketUpdate = {
                 version: ticket.version,
-                assigned_to_id: assignedToId,
-            })
+            }
+
+            if (assignedToId !== ticket.assigned_to_id) {
+                update.assigned_to_id = assignedToId
+            }
+
+            if (priority !== ticket.priority) {
+                update.priority = priority
+            }
+
+            if (categoryValue !== ticket.category) {
+                update.category = categoryValue
+            }
+
+            if (status !== ticket.status) {
+                update.status = status
+            }
+
+            const updated = await api.updateTicket(
+                ticket.id,
+                update,
+            )
 
             onUpdated(updated)
         } catch (requestError: unknown) {
@@ -150,6 +217,83 @@ export default function TicketEditor({
 
             <form onSubmit={handleSubmit}>
                 <fieldset disabled={loading || busy || conflict}>
+
+                    <div className="mb-3">
+                        <label
+                            className="form-label"
+                            htmlFor="ticket-priority"
+                        >
+                            Priority
+                        </label>
+
+                        <select
+                            id="ticket-priority"
+                            className="form-select"
+                            value={priority}
+                            onChange={(event) => setPriority(
+                                event.target.value as TicketPriority,
+                            )}
+                        >
+                            {PRIORITIES.map((value) => (
+                                <option key={value} value={value}>
+                                    {displayLabel(value)}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    <div className="mb-3">
+                        <label
+                            className="form-label"
+                            htmlFor="ticket-category"
+                        >
+                            Category
+                        </label>
+
+                        <select
+                            id="ticket-category"
+                            className="form-select"
+                            value={category}
+                            onChange={(event) => setCategory(
+                                event.target.value as TicketCategory | '',
+                            )}
+                        >
+                            <option value="">Not classified</option>
+
+                            {CATEGORIES.map((value) => (
+                                <option key={value} value={value}>
+                                    {displayLabel(value)}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    <div className="mb-3">
+                        <label
+                            className="form-label"
+                            htmlFor="ticket-status"
+                        >
+                            Status
+                        </label>
+
+                        <select
+                            id="ticket-status"
+                            className="form-select"
+                            value={status}
+                            onChange={(event) => setStatus(
+                                event.target.value as TicketStatus,
+                            )}
+                        >
+                            <option value={ticket.status}>
+                                {displayLabel(ticket.status)}
+                            </option>
+
+                            <option value={NEXT_STATUS[ticket.status]}>
+                                {displayLabel(NEXT_STATUS[ticket.status])}
+                            </option>
+                        </select>
+                    </div>
+
                     <div className="mb-3">
                         <label
                             className="form-label"
