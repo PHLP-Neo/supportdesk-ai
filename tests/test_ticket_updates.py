@@ -1,0 +1,495 @@
+import pytest
+from sqlalchemy import event, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from backend.models import Ticket, TicketAuditEvent
+
+ORIGIN = "http://127.0.0.1:8000"
+
+
+def sign_in(client, account):
+    response = client.post(
+        "/api/v1/auth/login",
+        headers={"Origin": ORIGIN},
+        json={
+            "email": account["email"],
+            "password": account["password"],
+        },
+    )
+    assert response.status_code == 200
+
+
+@pytest.fixture
+def editable_ticket(client, ticket_accounts):
+    sign_in(client, ticket_accounts["owner"])
+
+    response = client.post(
+        "/api/v1/tickets",
+        headers={"Origin": ORIGIN},
+        json={
+            "title": "Ticket update test",
+            "description": "Check updates and audit history.",
+        },
+    )
+    assert response.status_code == 201
+
+    ticket = response.json()
+    sign_in(client, ticket_accounts["agent"])
+
+    return ticket
+
+
+@pytest.mark.parametrize("staff_role", ["agent", "admin"])
+def test_staff_update_records_changes_and_actor(
+    client,
+    ticket_accounts,
+    editable_ticket,
+    db_connection,
+    staff_role,
+):
+    sign_in(client, ticket_accounts[staff_role])
+
+    ticket_id = editable_ticket["id"]
+    agent_id = ticket_accounts["agent"]["id"]
+
+    response = client.patch(
+        f"/api/v1/tickets/{ticket_id}",
+        headers={"Origin": ORIGIN},
+        json={
+            "version": editable_ticket["version"],
+            "priority": "high",
+            "category": "bug",
+            "status": "in_progress",
+            "assigned_to_id": agent_id,
+        },
+    )
+
+    assert response.status_code == 200
+    updated = response.json()
+
+    assert updated["version"] == editable_ticket["version"] + 1
+    assert updated["priority"] == "high"
+    assert updated["category"] == "bug"
+    assert updated["status"] == "in_progress"
+    assert updated["assigned_to_id"] == agent_id
+
+    with Session(bind=db_connection) as session:
+        stored = session.get(Ticket, ticket_id)
+        assert stored.priority == "high"
+        assert stored.version == updated["version"]
+
+        audit = session.scalars(
+            select(TicketAuditEvent).where(
+                TicketAuditEvent.ticket_id == ticket_id,
+            )
+        ).one()
+
+        assert audit.actor_id == ticket_accounts[staff_role]["id"]
+        assert audit.organisation_id == editable_ticket["organisation_id"]
+        assert audit.version_before == editable_ticket["version"]
+        assert audit.version_after == updated["version"]
+        assert audit.changes == {
+            "priority": {"before": "normal", "after": "high"},
+            "category": {"before": None, "after": "bug"},
+            "status": {"before": "open", "after": "in_progress"},
+            "assigned_to_id": {"before": None, "after": agent_id},
+        }
+
+
+def test_stale_update_does_not_overwrite_or_add_audit(
+    client,
+    editable_ticket,
+    db_connection,
+):
+    ticket_id = editable_ticket["id"]
+    url = f"/api/v1/tickets/{ticket_id}"
+
+    first = client.patch(
+        url,
+        headers={"Origin": ORIGIN},
+        json={"version": editable_ticket["version"], "priority": "high"},
+    )
+    assert first.status_code == 200
+
+    second = client.patch(
+        url,
+        headers={"Origin": ORIGIN},
+        json={"version": editable_ticket["version"], "priority": "urgent"},
+    )
+    assert second.status_code == 409
+
+    with Session(bind=db_connection) as session:
+        stored = session.get(Ticket, ticket_id)
+        assert stored.priority == "high"
+        assert stored.version == first.json()["version"]
+
+        audits = session.scalars(
+            select(TicketAuditEvent).where(
+                TicketAuditEvent.ticket_id == ticket_id,
+            )
+        ).all()
+
+        assert len(audits) == 1
+        assert audits[0].changes == {
+            "priority": {"before": "normal", "after": "high"},
+        }
+
+
+def test_failed_audit_insert_rolls_back_ticket_update(
+    client,
+    editable_ticket,
+    db_connection,
+):
+    ticket_id = editable_ticket["id"]
+
+    def invalidate_audit(_mapper, _connection, audit):
+        audit.version_after = audit.version_before
+
+    event.listen(TicketAuditEvent, "before_insert", invalidate_audit)
+
+    try:
+        with pytest.raises(IntegrityError):
+            client.patch(
+                f"/api/v1/tickets/{ticket_id}",
+                headers={"Origin": ORIGIN},
+                json={
+                    "version": editable_ticket["version"],
+                    "priority": "urgent",
+                },
+            )
+    finally:
+        event.remove(TicketAuditEvent, "before_insert", invalidate_audit)
+
+    with Session(bind=db_connection) as session:
+        stored = session.get(Ticket, ticket_id)
+
+        assert stored.priority == editable_ticket["priority"]
+        assert stored.version == editable_ticket["version"]
+
+        audit_id = session.scalar(
+            select(TicketAuditEvent.id).where(
+                TicketAuditEvent.ticket_id == ticket_id,
+            )
+        )
+        assert audit_id is None
+
+
+def assert_ticket_unchanged(db_connection, original):
+    with Session(bind=db_connection) as session:
+        stored = session.get(Ticket, original["id"])
+
+        for field in (
+            "version",
+            "priority",
+            "category",
+            "status",
+            "assigned_to_id",
+        ):
+            assert getattr(stored, field) == original[field]
+
+        audit_ids = session.scalars(
+            select(TicketAuditEvent.id).where(
+                TicketAuditEvent.ticket_id == original["id"],
+            )
+        ).all()
+
+        assert audit_ids == []
+
+
+@pytest.mark.parametrize(
+    "actor,expected_status",
+    [
+        ("owner", 403),
+        ("other_customer", 404),
+        ("foreign_customer", 404),
+        ("foreign_agent", 404),
+        ("foreign_admin", 404),
+    ],
+)
+def test_unauthorised_update_leaves_ticket_unchanged(
+    client,
+    ticket_accounts,
+    editable_ticket,
+    db_connection,
+    actor,
+    expected_status,
+):
+    sign_in(client, ticket_accounts[actor])
+
+    response = client.patch(
+        f"/api/v1/tickets/{editable_ticket['id']}",
+        headers={"Origin": ORIGIN},
+        json={
+            "version": editable_ticket["version"],
+            "priority": "urgent",
+        },
+    )
+
+    assert response.status_code == expected_status
+    assert_ticket_unchanged(db_connection, editable_ticket)
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "owner",
+        "other_customer",
+        "admin",
+        "foreign_customer",
+        "foreign_agent",
+        "foreign_admin",
+        "missing",
+    ],
+)
+def test_ineligible_assignee_is_rejected_without_partial_update(
+    client,
+    ticket_accounts,
+    editable_ticket,
+    db_connection,
+    candidate,
+):
+    assignee_id = (
+        2147483647 if candidate == "missing" else ticket_accounts[candidate]["id"]
+    )
+
+    response = client.patch(
+        f"/api/v1/tickets/{editable_ticket['id']}",
+        headers={"Origin": ORIGIN},
+        json={
+            "version": editable_ticket["version"],
+            "assigned_to_id": assignee_id,
+            "priority": "urgent",
+        },
+    )
+
+    assert response.status_code == 422
+    assert_ticket_unchanged(db_connection, editable_ticket)
+
+
+def test_status_lifecycle_records_each_transition(
+    client,
+    editable_ticket,
+    db_connection,
+):
+    ticket_id = editable_ticket["id"]
+    current = editable_ticket
+
+    transitions = [
+        ("open", "in_progress"),
+        ("in_progress", "resolved"),
+        ("resolved", "open"),
+    ]
+
+    for previous_status, next_status in transitions:
+        assert current["status"] == previous_status
+
+        response = client.patch(
+            f"/api/v1/tickets/{ticket_id}",
+            headers={"Origin": ORIGIN},
+            json={
+                "version": current["version"],
+                "status": next_status,
+            },
+        )
+
+        assert response.status_code == 200
+        updated = response.json()
+        assert updated["status"] == next_status
+        assert updated["version"] == current["version"] + 1
+
+        current = updated
+
+    with Session(bind=db_connection) as session:
+        stored = session.get(Ticket, ticket_id)
+        assert stored.status == "open"
+        assert stored.version == editable_ticket["version"] + 3
+
+        audits = session.scalars(
+            select(TicketAuditEvent)
+            .where(TicketAuditEvent.ticket_id == ticket_id)
+            .order_by(TicketAuditEvent.version_after)
+        ).all()
+
+        assert len(audits) == 3
+
+        for audit, (before, after) in zip(audits, transitions):
+            assert audit.changes == {
+                "status": {"before": before, "after": after},
+            }
+
+
+@pytest.mark.parametrize(
+    "starting_status,target_status",
+    [
+        ("open", "resolved"),
+        ("in_progress", "open"),
+        ("resolved", "in_progress"),
+    ],
+)
+def test_invalid_status_transition_changes_nothing(
+    client,
+    editable_ticket,
+    db_connection,
+    starting_status,
+    target_status,
+):
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as session:
+        ticket = session.get(Ticket, editable_ticket["id"])
+        ticket.status = starting_status
+        session.commit()
+
+    original = {**editable_ticket, "status": starting_status}
+
+    response = client.patch(
+        f"/api/v1/tickets/{editable_ticket['id']}",
+        headers={"Origin": ORIGIN},
+        json={
+            "version": editable_ticket["version"],
+            "status": target_status,
+            "priority": "urgent",
+        },
+    )
+
+    assert response.status_code == 422
+    assert_ticket_unchanged(db_connection, original)
+
+
+def test_assignment_and_category_can_be_cleared(
+    client,
+    ticket_accounts,
+    editable_ticket,
+    db_connection,
+):
+    ticket_id = editable_ticket["id"]
+    agent_id = ticket_accounts["agent"]["id"]
+    url = f"/api/v1/tickets/{ticket_id}"
+
+    assigned = client.patch(
+        url,
+        headers={"Origin": ORIGIN},
+        json={
+            "version": editable_ticket["version"],
+            "assigned_to_id": agent_id,
+            "category": "bug",
+        },
+    )
+    assert assigned.status_code == 200
+
+    cleared = client.patch(
+        url,
+        headers={"Origin": ORIGIN},
+        json={
+            "version": assigned.json()["version"],
+            "assigned_to_id": None,
+            "category": None,
+        },
+    )
+
+    assert cleared.status_code == 200
+    result = cleared.json()
+
+    assert result["assigned_to_id"] is None
+    assert result["category"] is None
+    assert result["priority"] == editable_ticket["priority"]
+    assert result["status"] == editable_ticket["status"]
+    assert result["version"] == assigned.json()["version"] + 1
+
+    with Session(bind=db_connection) as session:
+        stored = session.get(Ticket, ticket_id)
+        assert stored.assigned_to_id is None
+        assert stored.category is None
+        assert stored.version == result["version"]
+
+        audits = session.scalars(
+            select(TicketAuditEvent)
+            .where(TicketAuditEvent.ticket_id == ticket_id)
+            .order_by(TicketAuditEvent.version_after)
+        ).all()
+
+        assert len(audits) == 2
+        assert audits[-1].changes == {
+            "assigned_to_id": {"before": agent_id, "after": None},
+            "category": {"before": "bug", "after": None},
+        }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"version": 1},
+        {"version": 0, "priority": "high"},
+        {"version": 1, "priority": None},
+        {"version": 1, "status": None},
+        {"version": 1, "priority": "critical"},
+        {"version": 1, "status": "closed"},
+        {"version": 1, "category": "billing"},
+        {"version": 1, "assigned_to_id": 0},
+        {"version": 1, "priority": "high", "organisation_id": 999},
+        {"version": 1, "priority": "high", "created_by_id": 999},
+        {"version": 1, "priority": "normal"},
+    ],
+)
+def test_invalid_update_request_changes_nothing(
+    client,
+    editable_ticket,
+    db_connection,
+    payload,
+):
+    response = client.patch(
+        f"/api/v1/tickets/{editable_ticket['id']}",
+        headers={"Origin": ORIGIN},
+        json=payload,
+    )
+
+    assert response.status_code == 422
+    assert_ticket_unchanged(db_connection, editable_ticket)
+
+
+def test_ticket_update_requires_login(
+    client,
+    editable_ticket,
+    db_connection,
+):
+    client.cookies.clear()
+
+    response = client.patch(
+        f"/api/v1/tickets/{editable_ticket['id']}",
+        headers={"Origin": ORIGIN},
+        json={
+            "version": editable_ticket["version"],
+            "priority": "high",
+        },
+    )
+
+    assert response.status_code == 401
+    assert_ticket_unchanged(db_connection, editable_ticket)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [None, "https://attacker.example", "null"],
+)
+def test_ticket_update_requires_trusted_origin(
+    client,
+    editable_ticket,
+    db_connection,
+    origin,
+):
+    headers = {} if origin is None else {"Origin": origin}
+
+    response = client.patch(
+        f"/api/v1/tickets/{editable_ticket['id']}",
+        headers=headers,
+        json={
+            "version": editable_ticket["version"],
+            "priority": "high",
+        },
+    )
+
+    assert response.status_code == 403
+    assert_ticket_unchanged(db_connection, editable_ticket)

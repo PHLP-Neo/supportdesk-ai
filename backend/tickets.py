@@ -1,16 +1,26 @@
 from datetime import datetime
-from typing import Annotated
-
+from typing import Annotated, Literal, Self
 from fastapi import APIRouter, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
-
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+from sqlalchemy import func, select, update
 from backend.auth import CurrentUser, Db
-from backend.models import Comment, Ticket, User
-
+from backend.models import Comment, Ticket, TicketAuditEvent, User
 from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/api/v1/tickets", tags=["tickets"])
+
+
+STATUS_TRANSITIONS = {
+    "open": {"in_progress"},
+    "in_progress": {"resolved"},
+    "resolved": {"open"},
+}
 
 
 class TicketCreate(BaseModel):
@@ -42,6 +52,33 @@ class TicketResponse(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+
+
+class TicketUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(gt=0)
+
+    assigned_to_id: int | None = Field(default=None, gt=0)
+
+    priority: Literal["low", "normal", "high", "urgent"] | None = None
+
+    category: Literal["bug", "feature", "question", "documentation"] | None = None
+
+    status: Literal["open", "in_progress", "resolved"] | None = None
+
+    @model_validator(mode="after")
+    def validate_update(self) -> Self:
+        changed_fields = self.model_fields_set - {"version"}
+
+        if not changed_fields:
+            raise ValueError("Provide at least one field to update")
+
+        for field in ("priority", "status"):
+            if field in changed_fields and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+
+        return self
 
 
 class CommentCreate(BaseModel):
@@ -199,3 +236,118 @@ def list_comments(
     )
 
     return db.scalars(statement).all()
+
+
+@router.patch("/{ticket_id}", response_model=TicketResponse)
+def update_ticket(
+    ticket_id: Annotated[int, Path(gt=0)],
+    payload: TicketUpdate,
+    user: CurrentUser,
+    db: Db,
+):
+    ticket = get_visible_ticket(ticket_id, user, db)
+
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Only staff can update ticket fields",
+        )
+
+    if ticket.version != payload.version:
+        raise HTTPException(
+            status_code=409,
+            detail="Ticket changed. Reload it before updating.",
+        )
+
+    updates = payload.model_dump(exclude_unset=True)
+    updates.pop("version")
+
+    new_status = updates.get("status", ticket.status)
+
+    if new_status != ticket.status:
+        if new_status not in STATUS_TRANSITIONS[ticket.status]:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid status transition",
+            )
+
+    assignee_id = updates.get("assigned_to_id")
+
+    if assignee_id is not None:
+        eligible_agent = db.scalar(
+            select(User.id).where(
+                User.id == assignee_id,
+                User.organisation_id == ticket.organisation_id,
+                User.role == "agent",
+            )
+        )
+
+        if eligible_agent is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Assignee must be an agent in your organisation",
+            )
+
+    changes = {}
+
+    for field, value in updates.items():
+        previous_value = getattr(ticket, field)
+
+        if previous_value != value:
+            changes[field] = {
+                "before": previous_value,
+                "after": value,
+            }
+
+    if not changes:
+        raise HTTPException(
+            status_code=422,
+            detail="No ticket fields would change",
+        )
+
+    statement = (
+        update(Ticket)
+        .where(
+            Ticket.id == ticket.id,
+            Ticket.organisation_id == user.organisation_id,
+            Ticket.version == payload.version,
+        )
+        .values(
+            **updates,
+            version=payload.version + 1,
+            updated_at=func.now(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+    try:
+        result = db.execute(statement)
+
+        if result.rowcount != 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Ticket changed. Reload it before updating.",
+            )
+
+        db.add(
+            TicketAuditEvent(
+                organisation_id=ticket.organisation_id,
+                ticket_id=ticket.id,
+                actor_id=user.id,
+                version_before=payload.version,
+                version_after=payload.version + 1,
+                changes=changes,
+            )
+        )
+
+        db.flush()
+        db.refresh(ticket)
+
+        response = TicketResponse.model_validate(ticket)
+
+        db.commit()
+
+        return response
+    except Exception:
+        db.rollback()
+        raise
