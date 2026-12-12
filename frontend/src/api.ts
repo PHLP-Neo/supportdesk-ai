@@ -25,6 +25,21 @@ export type TicketCreate = {
     description: string
   }
 
+export type TicketComment = {
+    id: number
+    organisation_id: number
+    ticket_id: number
+    author_id: number
+    body: string
+    is_internal: boolean
+    created_at: string
+}
+
+export type CommentCreate = {
+    body: string
+    is_internal: boolean
+}
+
 export class ApiError extends Error {
     status: number
 
@@ -83,4 +98,15 @@ export const api = {
     createTicket: (ticket: TicketCreate) =>
         request<Ticket>('/tickets', 'POST', ticket),
 
+    listComments: (ticketId: number, offset = 0, limit = 20) =>
+        request<TicketComment[]>(
+            `/tickets/${ticketId}/comments?offset=${offset}&limit=${limit}`,
+        ),
+
+    createComment: (ticketId: number, comment: CommentCreate) =>
+        request<TicketComment>(
+            `/tickets/${ticketId}/comments`,
+            'POST',
+            comment,
+        ),
   }

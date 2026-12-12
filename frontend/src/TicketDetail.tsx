@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from './api'
-import type { Ticket } from './api'
+import type { Ticket, User } from './api'
+import Comments from './Comments'
 
 type TicketDetailProps = {
     ticketId: number
+    role: User['role']
     onClose: () => void
     onSessionExpired: () => void
 }
 
 export default function TicketDetail({
     ticketId,
+    role,
     onClose,
     onSessionExpired,
 }: TicketDetailProps) {
@@ -91,6 +94,12 @@ export default function TicketDetail({
                             </time>
                         </dd>
                     </dl>
+                    <Comments
+                        key={ticket.id}
+                        ticketId={ticket.id}
+                        role={role}
+                        onSessionExpired={onSessionExpired}
+                    />
                 </>
             ) : null}
         </section>

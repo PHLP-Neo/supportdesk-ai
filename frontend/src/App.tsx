@@ -106,6 +106,7 @@ export default function App() {
           </button>
           <Tickets
             key={user.id}
+            role={user.role}
             onSessionExpired={handleSessionExpired}
           />
         </section>

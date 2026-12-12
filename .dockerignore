@@ -6,3 +6,5 @@
 **/*.pyc
 .pytest_cache/
 data/
+**/node_modules/
+**/dist/

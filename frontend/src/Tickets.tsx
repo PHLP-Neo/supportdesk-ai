@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from './api'
-import type { Ticket } from './api'
+import type { Ticket, User } from './api'
 import CreateTicket from './CreateTicket'
 import TicketDetail from './TicketDetail'
 
@@ -8,10 +8,14 @@ import TicketDetail from './TicketDetail'
 const PAGE_SIZE = 20
 
 type TicketsProps = {
+    role: User['role']
     onSessionExpired: () => void
 }
 
-export default function Tickets({ onSessionExpired }: TicketsProps) {
+export default function Tickets({
+    role,
+    onSessionExpired,
+}: TicketsProps) {
     const [tickets, setTickets] = useState<Ticket[]>([])
     const [offset, setOffset] = useState(0)
     const [loading, setLoading] = useState(true)
@@ -72,6 +76,7 @@ export default function Tickets({ onSessionExpired }: TicketsProps) {
                 <TicketDetail
                     key={selectedTicketId}
                     ticketId={selectedTicketId}
+                    role={role}
                     onClose={() => setSelectedTicketId(null)}
                     onSessionExpired={onSessionExpired}
                 />
