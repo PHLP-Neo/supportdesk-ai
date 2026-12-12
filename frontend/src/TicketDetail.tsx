@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, ApiError } from './api'
 import type { Ticket, User } from './api'
 import Comments from './Comments'
+import TicketHistory from './TicketHistory'
 
 type TicketDetailProps = {
     ticketId: number
@@ -71,23 +72,43 @@ export default function TicketDetail({
                 <p className="alert alert-danger" role="alert">{error}</p>
             ) : ticket ? (
                 <>
-                    <h4 className="h5 mt-3">#{ticket.id}: {ticket.title}</h4>
+                    <h4 className="h5 mt-3">
+                        #{ticket.id}: {ticket.title}
+                    </h4>
 
                     <p style={{ whiteSpace: 'pre-wrap' }}>
                         {ticket.description}
                     </p>
 
                     <dl className="row mb-0">
-                        <dt className="col-sm-3 text-body-secondary">Status</dt>
-                        <dd className="col-sm-9">{ticket.status}</dd>
+                        <dt className="col-sm-3 text-body-secondary">
+                            Status
+                        </dt>
 
-                        <dt className="col-sm-3 text-body-secondary">Priority</dt>
-                        <dd className="col-sm-9">{ticket.priority}</dd>
+                        <dd className="col-sm-9">
+                            {ticket.status}
+                        </dd>
 
-                        <dt className="col-sm-3 text-body-secondary">Category</dt>
-                        <dd className="col-sm-9">{ticket.category ?? 'Not classified'}</dd>
+                        <dt className="col-sm-3 text-body-secondary">
+                            Priority
+                        </dt>
 
-                        <dt className="col-sm-3 text-body-secondary">Created</dt>
+                        <dd className="col-sm-9">
+                            {ticket.priority}
+                        </dd>
+
+                        <dt className="col-sm-3 text-body-secondary">
+                            Category
+                        </dt>
+
+                        <dd className="col-sm-9">
+                            {ticket.category ?? 'Not classified'}
+                        </dd>
+
+                        <dt className="col-sm-3 text-body-secondary">
+                            Created
+                        </dt>
+
                         <dd className="col-sm-9">
                             <time dateTime={ticket.created_at}>
                                 {new Date(ticket.created_at).toLocaleString()}
@@ -98,6 +119,11 @@ export default function TicketDetail({
                         key={ticket.id}
                         ticketId={ticket.id}
                         role={role}
+                        onSessionExpired={onSessionExpired}
+                    />
+                    <TicketHistory
+                        key={`${ticket.id}-${ticket.version}`}
+                        ticketId={ticket.id}
                         onSessionExpired={onSessionExpired}
                     />
                 </>

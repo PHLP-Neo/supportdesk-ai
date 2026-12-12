@@ -5,6 +5,16 @@ export type User = {
     role: 'customer' | 'agent' | 'admin'
 }
 
+export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent'
+
+export type TicketCategory =
+    | 'bug'
+    | 'feature'
+    | 'question'
+    | 'documentation'
+
+export type TicketStatus = 'open' | 'in_progress' | 'resolved'
+
 export type Ticket = {
     id: number
     organisation_id: number
@@ -12,9 +22,9 @@ export type Ticket = {
     assigned_to_id: number | null
     title: string
     description: string
-    category: string | null
-    priority: string
-    status: string
+    category: TicketCategory | null
+    priority: TicketPriority
+    status: TicketStatus
     version: number
     created_at: string
     updated_at: string
@@ -38,6 +48,33 @@ export type TicketComment = {
 export type CommentCreate = {
     body: string
     is_internal: boolean
+}
+
+export type TicketUpdate = {
+    version: number
+    assigned_to_id?: number | null
+    priority?: TicketPriority
+    category?: TicketCategory | null
+    status?: TicketStatus
+}
+
+export type TicketAssignee = {
+    id: number
+    email: string
+}
+
+export type TicketAuditEvent = {
+    id: number
+    organisation_id: number
+    ticket_id: number
+    actor_id: number
+    version_before: number
+    version_after: number
+    changes: Record<string, {
+        before: string | number | null
+        after: string | number | null
+    }>
+    created_at: string
 }
 
 export class ApiError extends Error {
@@ -109,4 +146,29 @@ export const api = {
             'POST',
             comment,
         ),
+
+    updateTicket: (ticketId: number, update: TicketUpdate) =>
+        request<Ticket>(
+            `/tickets/${ticketId}`,
+            'PATCH',
+            update,
+        ),
+
+    listTicketAssignees: (
+        ticketId: number,
+        offset = 0,
+        limit = 20,
+    ) =>
+        request<TicketAssignee[]>(
+            `/tickets/${ticketId}/assignees?offset=${offset}&limit=${limit}`,
+        ),
+
+    listTicketHistory: (
+        ticketId: number,
+        offset = 0,
+        limit = 20,
+    ) =>
+        request<TicketAuditEvent[]>(
+            `/tickets/${ticketId}/history?offset=${offset}&limit=${limit}`,
+            ),
   }
