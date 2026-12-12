@@ -54,6 +54,19 @@ class TicketResponse(BaseModel):
     updated_at: datetime
 
 
+class TicketAuditResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    organisation_id: int
+    ticket_id: int
+    actor_id: int
+    version_before: int
+    version_after: int
+    changes: dict
+    created_at: datetime
+
+
 class TicketUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -351,3 +364,30 @@ def update_ticket(
     except Exception:
         db.rollback()
         raise
+
+
+@router.get(
+    "/{ticket_id}/history",
+    response_model=list[TicketAuditResponse],
+)
+def list_ticket_history(
+    ticket_id: Annotated[int, Path(gt=0)],
+    user: CurrentUser,
+    db: Db,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    ticket = get_visible_ticket(ticket_id, user, db)
+
+    statement = (
+        select(TicketAuditEvent)
+        .where(
+            TicketAuditEvent.organisation_id == user.organisation_id,
+            TicketAuditEvent.ticket_id == ticket.id,
+        )
+        .order_by(TicketAuditEvent.version_after.asc())
+        .offset(offset)
+        .limit(limit)
+    )
+
+    return db.scalars(statement).all()
