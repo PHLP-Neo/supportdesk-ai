@@ -12,7 +12,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
-
+from sqlalchemy.dialects.postgresql import JSONB
 from backend.database import Base
 
 
@@ -211,6 +211,62 @@ class Comment(Base):
     is_internal: Mapped[bool] = mapped_column(
         server_default="false",
     )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+
+class TicketAuditEvent(Base):
+    __tablename__ = "ticket_audit_events"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organisation_id", "ticket_id"],
+            ["tickets.organisation_id", "tickets.id"],
+            name="fk_ticket_audit_ticket_organisation",
+        ),
+        ForeignKeyConstraint(
+            ["organisation_id", "actor_id"],
+            ["users.organisation_id", "users.id"],
+            name="fk_ticket_audit_actor_organisation",
+        ),
+        UniqueConstraint(
+            "ticket_id",
+            "version_after",
+            name="uq_ticket_audit_version",
+        ),
+        CheckConstraint(
+            "version_before > 0",
+            name="ck_ticket_audit_version_positive",
+        ),
+        CheckConstraint(
+            "version_after = version_before + 1",
+            name="ck_ticket_audit_version_increment",
+        ),
+        Index(
+            "ix_ticket_audit_organisation_ticket_created",
+            "organisation_id",
+            "ticket_id",
+            "created_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"),
+    )
+
+    ticket_id: Mapped[int] = mapped_column()
+    actor_id: Mapped[int] = mapped_column()
+
+    version_before: Mapped[int] = mapped_column()
+    version_after: Mapped[int] = mapped_column()
+
+    changes: Mapped[dict] = mapped_column(JSONB)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
