@@ -21,8 +21,7 @@ DEMO_ACCOUNTS = {
 }
 
 
-def main():
-    password = getpass("Password for new local demo accounts: ")
+def seed_accounts(password: str):
 
     if len(password) < 12:
         raise ValueError("Use a demo password of at least 12 characters.")
@@ -79,6 +78,11 @@ def main():
             print(f"  {email} — {role}")
 
     print("\nExisting accounts and passwords were left unchanged.")
+
+
+def main():
+    password = getpass("Password for new local demo accounts: ")
+    seed_accounts(password)
 
 
 if __name__ == "__main__":
