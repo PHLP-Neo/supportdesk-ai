@@ -1,10 +1,20 @@
 # SupportDesk AI deployment runbook
 
-Last updated: 8 December 2026 (Asia/Shanghai).
+Last updated: 13 December 2026 (Asia/Shanghai).
 
 ## Current status
 
-This is an intermediate public release with a React customer UI and FastAPI backend. It does not yet implement the complete project specification.
+The last verified public release (8 December) supports the React customer workflow. The local build through `d2538f6` adds conversations, staff editing, audit history and a Playwright sign-in page check. Deployment of these additions to Oracle has not been confirmed.
+
+For an existing VM, follow [Upgrade the customer release](#upgrade-the-customer-release). The replacement-host and initial seeding steps are for first setup.
+
+### Local verification through 13 December
+
+- The developer reported 129 passing pytest cases against PostgreSQL, including organisation boundaries, staff-only notes, rollback on audit failure and two concurrent updates. Frontend build and lint passed.
+- Manual checks covered assigning and clearing an agent, changing several fields in one save, clearing a category and cycling through open → in progress → resolved → open. The customer view hid the editor. A stale save in a second tab showed a conflict warning and preserved the first tab's change.
+- One Chromium Playwright test passed locally. It checks the signed-out form. The GitHub Actions workflow currently runs backend checks only.
+
+### Last verified public deployment (8 December)
 
 Verified through the developer's terminal output and browser checks:
 
@@ -146,7 +156,51 @@ sudo docker image load -i ~/supportdesk-ai-dev.tar.gz
 sudo docker image ls supportdesk-ai:dev
 ```
 
-## Start the database and application
+## Upgrade the customer release
+
+Use this procedure for the existing VM. The commands below describe the next deployment. Stop on errors and keep the old UI active until the new API passes its checks.
+
+1. On the VM, record the current Git revision, running image and static release. Preserve the old image before loading a replacement under the same tag.
+
+   ```bash
+   cd ~/supportdesk-ai
+   git rev-parse HEAD
+   previous_ui=$(readlink -f /var/www/supportdesk-ai/current)
+   previous_api=$(sudo docker inspect --format '{{.Image}}' supportdesk-ai-api-1)
+   echo "$previous_ui"
+   echo "$previous_api"
+   sudo docker image tag "$previous_api" supportdesk-ai:before-staff
+   ```
+
+2. From a clean local checkout, record `git rev-parse HEAD` and build both artifacts from that revision. Follow [Build locally and transfer the image](#build-locally-and-transfer-the-image). Compare the pulled VM revision with the build revision. Record the local image ID with `docker image inspect supportdesk-ai:dev --format '{{.Id}}'` and compare it with the loaded image on the VM.
+
+3. Before migrating, save a private database dump, copy it off the VM and verify a restore in a separate database. A successful dump alone does not establish recoverability. On the VM:
+
+   ```bash
+   umask 077
+   dump="$HOME/supportdesk-$(date -u +%Y%m%dT%H%M%SZ).dump"
+   sudo docker compose exec -T db pg_dump -U supportdesk -d supportdesk -Fc > "$dump"
+   echo "$dump"
+   ```
+
+4. On the VM, check the starting revision and apply migrations from the **new image**. The comments migration (`021191fdb5be`) precedes audit events (`5150cfcaf953`). The latter is the expected head at `d2538f6`. Existing accounts need no reseeding.
+
+   ```bash
+   sudo docker compose run --rm --no-deps api python -m alembic current
+   sudo docker compose run --rm --no-deps api python -m alembic upgrade head
+   sudo docker compose run --rm --no-deps api python -m alembic current
+   sudo docker compose run --rm --no-deps api python -m alembic check
+   sudo docker compose up -d --no-build api
+   sudo docker compose logs --tail=80 api
+   curl -fsS --retry 8 --retry-delay 2 --retry-all-errors http://127.0.0.1:8001/health
+   ```
+
+5. Check the public HTTPS `/docs` for PATCH on a ticket and the comments, history and assignees routes. Then publish the frontend using the static release steps below. Retain the previous directory. Record the artifact checksum with `sha256sum` before and after transfer.
+6. Repeat the customer acceptance check below on a disposable ticket. As an agent, post a public reply and an internal note, then change priority and assignment together. Confirm one history entry for the save. Reopen as the customer and verify that only the public reply appears and the editor is absent. Try a stale edit in two staff tabs and verify HTTP 409, one successful update and no extra audit entry. Record results and release identifiers before marking this version live.
+
+**Recovery if the release fails.** Restore the recorded UI target with `sudo ln -sfnT "$previous_ui" /var/www/supportdesk-ai/current` in the same VM shell. If the API also needs rollback, confirm the prior app works with the migrated schema and Compose settings before retagging `supportdesk-ai:before-staff` as `supportdesk-ai:dev` and running `sudo docker compose up -d --no-build --force-recreate api`. Recheck health and ticket access. Changing the image leaves database migrations in place. Avoid automatic downgrades that would remove conversations or history. This rollback has not yet been rehearsed.
+
+## Start the database and application (first setup)
 
 On the VM, from `~/supportdesk-ai`, run sequentially and stop on errors:
 
@@ -193,13 +247,15 @@ free -h
 
 Allow startup to finish before interpreting a failed request. The API should log `Application startup complete`; `/health` should return `{"status":"ok"}`. This endpoint does not check database readiness.
 
-For browser testing, stop the local API container if it occupies Windows port 8001 (`docker compose stop api`, run locally). In a separate local Git Bash terminal:
+Use the public HTTPS site for authenticated checks. The VM's secure session cookie and allowed origin require HTTPS on the public hostname. For optional loopback diagnostics, stop the local API container if it occupies Windows port 8001 (`docker compose stop api`, run locally). In a separate local Git Bash terminal:
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes -i "/c/path/to/private-key" -L 127.0.0.1:8001:127.0.0.1:8001 ubuntu@<VM_PUBLIC_IP>
 ```
 
 Keep the tunnel terminal open. Open `http://127.0.0.1:8001/docs`. The browser connects to a local SSH listener which forwards requests to the VM; the local-looking URL alone does not prove the destination.
+
+Return to `https://supportdesk.phlpneo.com/docs` for these steps:
 
 1. Log in using a seeded VM account and its VM demo password.
 2. Create a ticket; expect HTTP 201 and retain the returned ID.
@@ -420,6 +476,31 @@ Acceptance check at `https://supportdesk.phlpneo.com` using VM demo credentials:
 5. Sign out and confirm the login form returns.
 
 The developer confirmed this workflow on 8 December 2026 (Asia/Shanghai). The exact new ticket ID was not supplied, so no ID is asserted here. This completes the planned customer-creates-a-persistent-ticket-through-the-deployed-UI checkpoint. The earlier reboot check was performed before the frontend deployment; post-deployment frontend reboot recovery has not been separately retested.
+
+## Local checks before release
+
+Use Git Bash at the repository root with the virtual environment active. Close any SSH tunnel on port 8001 first. Vite forwards local requests from port 5173 to port 8001. The API image includes a copy of the Python source. Rebuild after backend changes if a route works in pytest but returns 404 through Vite.
+
+```bash
+docker compose up -d db
+python -m alembic upgrade head
+POSTGRES_DB=supportdesk_test python -m alembic upgrade head
+POSTGRES_DB=supportdesk_test python -m pytest tests -q
+docker compose up -d --build api
+npm --prefix frontend run build
+npm --prefix frontend run lint
+npm --prefix frontend run dev
+```
+
+With Vite running, use another local terminal from the repository root:
+
+```bash
+cd frontend
+npx playwright install chromium
+npx playwright test e2e/login.spec.ts --headed
+```
+
+These commands assume dependencies and the local development and pytest databases are already installed. The sign-in smoke test uses the development server. A separate `supportdesk_e2e` database was created and its connection verified with `POSTGRES_DB=supportdesk_e2e python -m backend.check_database`. That override applies only to the command it prefixes. The current Playwright configuration does not start a separate API or switch databases. Isolated account setup, authenticated journeys and browser CI are pending.
 
 ## Remaining work toward the full project release
 
