@@ -1,4 +1,4 @@
-name: Backend CI
+name: Application CI
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     env:
       POSTGRES_HOST: "127.0.0.1"
@@ -64,3 +64,45 @@ jobs:
 
       - name: Run tests
         run: python -m pytest tests -q
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Build frontend
+        run: npm run build
+        working-directory: frontend
+
+      - name: Lint frontend
+        run: npm run lint
+        working-directory: frontend
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+
+      - name: Create E2E database
+        run: |
+          docker exec ${{ job.services.postgres.id }} \
+            createdb -U supportdesk supportdesk_e2e
+
+      - name: Apply E2E database migrations
+        env:
+          POSTGRES_DB: supportdesk_e2e
+        run: python -m alembic upgrade head
+
+      - name: Seed E2E accounts
+        env:
+          POSTGRES_DB: supportdesk_e2e
+        run: python -m backend.seed_e2e
+
+      - name: Run Playwright browser tests
+        run: npx playwright test
+        working-directory: frontend
