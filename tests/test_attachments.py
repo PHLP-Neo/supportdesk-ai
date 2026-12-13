@@ -5,6 +5,8 @@ from unittest.mock import MagicMock
 import pytest
 from botocore.exceptions import ClientError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import Session
 
 from backend.models import Attachment
 
@@ -258,3 +260,148 @@ def test_storage_failure_rolls_back_attachment(
     assert stored_attachment is None
 
     storage_client.put_object.assert_called_once()
+
+
+def test_commit_failure_removes_uploaded_object(
+    client,
+    attachment_url,
+    storage_client,
+    db_connection,
+    monkeypatch,
+):
+    def fail_commit(self):
+        raise IntegrityError(
+            "INSERT",
+            {},
+            Exception("Simulated constraint violation"),
+        )
+
+    monkeypatch.setattr(Session, "commit", fail_commit)
+
+    response = upload_file(client, attachment_url)
+
+    assert response.status_code == 500
+
+    storage_client.put_object.assert_called_once()
+
+    uploaded_key = storage_client.put_object.call_args.kwargs["Key"]
+
+    storage_client.delete_object.assert_called_once_with(
+        Bucket="test-attachments",
+        Key=uploaded_key,
+    )
+
+    stored = db_connection.scalar(
+        select(Attachment.id).where(
+            Attachment.object_key == uploaded_key,
+        )
+    )
+
+    assert stored is None
+
+
+def test_cleanup_failure_is_logged(
+    client,
+    attachment_url,
+    storage_client,
+    monkeypatch,
+    caplog,
+):
+    def fail_commit(self):
+        raise IntegrityError(
+            "INSERT",
+            {},
+            Exception("Simulated constraint violation"),
+        )
+
+    monkeypatch.setattr(Session, "commit", fail_commit)
+
+    storage_client.delete_object.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "InternalError",
+                "Message": "Cleanup failed",
+            }
+        },
+        "DeleteObject",
+    )
+
+    response = upload_file(client, attachment_url)
+
+    assert response.status_code == 500
+
+    storage_client.put_object.assert_called_once()
+    storage_client.delete_object.assert_called_once()
+
+    uploaded_key = storage_client.put_object.call_args.kwargs["Key"]
+
+    assert "Failed to clean up orphaned attachment" in caplog.text
+    assert uploaded_key in caplog.text
+
+
+def test_uncertain_commit_preserves_object(
+    client,
+    attachment_url,
+    storage_client,
+    monkeypatch,
+    caplog,
+):
+    def fail_commit(self):
+        raise OperationalError(
+            "COMMIT",
+            {},
+            Exception("Database connection lost"),
+        )
+
+    monkeypatch.setattr(Session, "commit", fail_commit)
+
+    response = upload_file(client, attachment_url)
+
+    assert response.status_code == 503
+
+    storage_client.put_object.assert_called_once()
+    storage_client.delete_object.assert_not_called()
+
+    assert "requires reconciliation" in caplog.text
+
+
+def test_lost_commit_confirmation_preserves_data(
+    client,
+    attachment_url,
+    storage_client,
+    db_connection,
+    monkeypatch,
+):
+    original_commit = Session.commit
+
+    def commit_then_disconnect(self):
+        original_commit(self)
+
+        raise OperationalError(
+            "COMMIT",
+            {},
+            Exception("Confirmation lost"),
+        )
+
+    monkeypatch.setattr(
+        Session,
+        "commit",
+        commit_then_disconnect,
+    )
+
+    response = upload_file(client, attachment_url)
+
+    assert response.status_code == 503
+
+    storage_client.put_object.assert_called_once()
+    storage_client.delete_object.assert_not_called()
+
+    uploaded_key = storage_client.put_object.call_args.kwargs["Key"]
+
+    stored = db_connection.scalar(
+        select(Attachment.id).where(
+            Attachment.object_key == uploaded_key,
+        )
+    )
+
+    assert stored is not None

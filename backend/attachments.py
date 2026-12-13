@@ -1,9 +1,12 @@
+import logging
+
 from datetime import datetime
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from backend.attachment_service import prepare_attachment
 from backend.attachment_validation import MAX_FILE_SIZE
@@ -11,6 +14,8 @@ from backend.auth import CurrentUser, Db
 from backend.models import Attachment, Ticket
 from backend.storage import StorageSettings, create_storage_client
 from backend.tickets import visible_tickets
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/tickets",
@@ -127,7 +132,42 @@ def upload_attachment(
             detail="Attachment storage unavailable",
         ) from exc
 
-    db.commit()
+    try:
+        db.commit()
+
+    except IntegrityError as exc:
+        db.rollback()
+
+        try:
+            client.delete_object(
+                Bucket=settings.storage_bucket,
+                Key=prepared.object_key,
+            )
+
+        except (ClientError, BotoCoreError):
+            logger.exception(
+                "Failed to clean up orphaned attachment: %s",
+                prepared.object_key,
+            )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to save attachment metadata",
+        ) from exc
+
+    except SQLAlchemyError as exc:
+        logger.exception(
+            "Attachment commit outcome requires reconciliation: %s",
+            prepared.object_key,
+        )
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=503,
+            detail="Attachment status could not be confirmed",
+        ) from exc
+
     db.refresh(attachment)
 
     return attachment
