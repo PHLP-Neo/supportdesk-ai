@@ -125,3 +125,84 @@ test('staff manages a ticket and protects internal notes', async ({
         page.getByRole('heading', { name: 'Manage ticket' }),
     ).toHaveCount(0)
 })
+
+test('stale ticket updates cannot overwrite newer changes', async ({
+    page,
+    context,
+}) => {
+    const title = `E2E conflict ticket ${crypto.randomUUID()}`
+
+    await signIn(page, 'agent.a@example.com')
+
+    await page.getByLabel('Title').fill(title)
+    await page.getByLabel('Description').fill(
+        'Testing concurrent ticket updates.',
+    )
+
+    await page.getByRole('button', { name: 'Create ticket' }).click()
+
+    await expect(
+        page.getByText(/Ticket #\d+ created\./),
+    ).toBeVisible()
+
+    await openTicket(page, title)
+
+    const secondPage = await context.newPage()
+
+    await secondPage.goto('/')
+    await openTicket(secondPage, title)
+
+    await expect(
+        secondPage.getByLabel('Priority'),
+    ).toHaveValue('normal')
+
+    await page.getByLabel('Priority').selectOption('high')
+
+    await page.getByRole('button', {
+        name: 'Save changes',
+    }).click()
+
+    await expect(
+        page.getByText('Priority: normal → high'),
+    ).toBeVisible()
+
+    await secondPage.getByLabel('Category').selectOption('feature')
+
+    await secondPage.getByRole('button', {
+        name: 'Save changes',
+    }).click()
+
+    await expect(
+        secondPage.getByText(/Someone else updated this ticket/),
+    ).toBeVisible()
+
+    await expect(
+        secondPage.getByLabel('Category'),
+    ).toHaveValue('feature')
+
+    await expect(
+        secondPage.getByRole('button', { name: 'Save changes' }),
+    ).toBeDisabled()
+
+    await secondPage.getByRole('button', {
+        name: 'Close details',
+    }).click()
+
+    await openTicket(secondPage, title)
+
+    await expect(
+        secondPage.getByLabel('Priority'),
+    ).toHaveValue('high')
+
+    await expect(
+        secondPage.getByLabel('Category'),
+    ).toHaveValue('')
+
+    await expect(
+        secondPage.getByText('Priority: normal → high'),
+    ).toBeVisible()
+
+    await expect(
+        secondPage.getByText(/Updated by user #/),
+    ).toHaveCount(1)
+})
