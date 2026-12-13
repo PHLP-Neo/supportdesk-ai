@@ -1,6 +1,8 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
+    CHAR,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -11,6 +13,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.dialects.postgresql import JSONB
 from backend.database import Base
@@ -267,6 +270,71 @@ class TicketAuditEvent(Base):
     version_after: Mapped[int] = mapped_column()
 
     changes: Mapped[dict] = mapped_column(JSONB)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+class Attachment(Base):
+    __tablename__ = "attachments"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organisation_id", "ticket_id"],
+            ["tickets.organisation_id", "tickets.id"],
+            name="fk_attachments_ticket_organisation",
+        ),
+        ForeignKeyConstraint(
+            ["organisation_id", "uploaded_by_id"],
+            ["users.organisation_id", "users.id"],
+            name="fk_attachments_uploader_organisation",
+        ),
+        UniqueConstraint(
+            "object_key",
+            name="uq_attachments_object_key",
+        ),
+        UniqueConstraint(
+            "ticket_id",
+            "sha256",
+            name="uq_attachments_ticket_sha256",
+        ),
+        CheckConstraint(
+            "size_bytes > 0",
+            name="ck_attachments_positive_size",
+        ),
+        CheckConstraint(
+            "length(trim(original_filename)) > 0",
+            name="ck_attachments_filename_not_empty",
+        ),
+        CheckConstraint(
+            "sha256 ~ '^[0-9a-f]{64}$'",
+            name="ck_attachments_sha256_format",
+        ),
+        Index(
+            "ix_attachments_organisation_ticket_created",
+            "organisation_id",
+            "ticket_id",
+            "created_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"),
+    )
+
+    ticket_id: Mapped[int] = mapped_column()
+    uploaded_by_id: Mapped[int] = mapped_column()
+
+    original_filename: Mapped[str] = mapped_column(String(255))
+    object_key: Mapped[str] = mapped_column(String(512))
+    content_type: Mapped[str] = mapped_column(String(100))
+
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(CHAR(64))
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
