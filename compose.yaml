@@ -17,7 +17,27 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-      start_period: 10s
+      start_period: 10s  
+  storage:
+    image: chrislusf/seaweedfs:4.57
+    restart: unless-stopped
+    entrypoint: ["weed"]
+    command:
+      - mini
+      - -dir=/data
+      - -ip.bind=0.0.0.0
+      - -s3.port=8333
+      - -mq.broker=false
+      - -admin.ui=false
+      - -webdav=false
+    environment:
+      AWS_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY:?Set STORAGE_ACCESS_KEY in .env}
+      AWS_SECRET_ACCESS_KEY: ${STORAGE_SECRET_KEY:?Set STORAGE_SECRET_KEY in .env}
+      S3_BUCKET: ${STORAGE_BUCKET:?Set STORAGE_BUCKET in .env}
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - storage_data:/data
   api:
     build: .
     image: supportdesk-ai:dev
@@ -33,6 +53,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-
 volumes:
   postgres_data:
+  storage_data:
