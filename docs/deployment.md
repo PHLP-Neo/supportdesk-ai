@@ -4,7 +4,23 @@ Last updated: 14 December 2026 (Asia/Shanghai).
 
 ## Current status
 
-**v0.2.0 went live on 14 December 2026** at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com). Release commit `5c3b986` passed Application CI #46, including Playwright with isolated SeaweedFS. The developer deployed the release manually.
+**v0.3.0 went live on 14 December 2026** at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com). The release uses commit `d749ad7b4e933b035999168984cb72e1ce67e94a`, verified by [Application CI #62](https://github.com/PHLP-Neo/supportdesk-ai/actions/runs/49254148081).
+
+### v0.3.0 visitor demo deployment
+
+1. Build the Linux amd64 API image and frontend archive from the same committed source. Verify the SHA-256 manifest before loading the image on the VM.
+2. Take a fresh PostgreSQL dump and verify the off-host copy. Rehearse migration `606fa552fb97` to `ed63a9d7efba` on a restored database. The rehearsal preserved 2 organisations, 6 users, 4 tickets and 1 attachment record. All existing organisations retained a null demo expiry.
+3. Keep the current API image and frontend symlink target for rollback. Apply the migration in a one-off container using the v0.3.0 image. Run `python -m alembic check` and confirm health before switching the live API and frontend.
+4. Deploy the image and frontend with `VISITOR_DEMO_ENABLED=false`. Verify public health, confirm the demo button is hidden, and exercise ordinary sign-in and an existing attachment download.
+5. Enable the demo for a smoke test by recreating only the API. Use two independent browser profiles. Verify ticket creation and refresh, same-ticket access after switching roles, saved agent changes in the customer view, cross-sandbox denial, and hidden attachment uploads. Persist `VISITOR_DEMO_ENABLED=true` in the private VM environment after acceptance.
+
+Nginx limits the exact `/api/v1/demo/start` path by client IP. The zone in `/etc/nginx/conf.d/supportdesk-demo-limit.conf` uses `rate=1r/m`. The HTTPS location uses `burst=1 nodelay` and returns `429` when the limit rejects a request. Three rapid HTTPS probes returned `404`, `404` and `429` while the demo was off. The app has a separate ten-sandbox cap. An active visitor cookie can reuse its sandbox, and expired sandboxes are reclaimed on a new start.
+
+The production smoke test used ticket 10. Reload preserved the ticket and visitor session. A second visitor could neither list nor directly open the ticket. The first visitor changed its priority as an agent and saw the same value after switching back to customer. Uploads remained disabled. The developer saved the enabled flag in the VM environment. Public health and demo status were checked after enablement.
+
+To disable the demo, set `VISITOR_DEMO_ENABLED=false` in the VM environment and recreate only the API. For a full rollback, restore frontend target `/var/www/supportdesk-ai/releases/20261214T041417Z`, retag `supportdesk-ai:rollback-v0.2.0` as `supportdesk-ai:dev` and recreate only the API. Keep the additive expiry migration and both storage volumes. Confirm public health and verify the regular sign-in flow after rollback.
+
+**v0.2.0 went live earlier on 14 December**, using commit `5c3b986` and Application CI #46.
 
 ### v0.2.0 attachment deployment
 
