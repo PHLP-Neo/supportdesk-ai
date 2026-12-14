@@ -3,7 +3,7 @@ from sqlalchemy import func, select
 from typing import Annotated, Literal
 from datetime import UTC, datetime
 
-from backend.auth import COOKIE_NAME, CurrentUser, Db, UserResponse, create_login_session
+from backend.auth import COOKIE_NAME, CurrentUser, Db, UserResponse, create_login_session, get_current_user
 from backend.config import settings
 from backend.demo_sandbox import cleanup_expired_sandboxes, provision_sandbox
 from backend.models import Organisation, User
@@ -29,6 +29,21 @@ def start_demo(
         raise HTTPException(status_code=404, detail="Visitor demo is disabled")
 
     db.execute(select(func.pg_advisory_xact_lock(SANDBOX_PROVISION_LOCK)))
+
+    if token is not None:
+        try:
+            current = get_current_user(db, token)
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+        else:
+            organisation = db.get(Organisation, current.organisation_id)
+            if organisation is not None and organisation.demo_expires_at is not None:
+                response.status_code = 200
+                return UserResponse.model_validate(current).model_copy(
+                    update={"is_demo": True},
+                )
+
     cleanup_expired_sandboxes(db, datetime.now(UTC))
     sandbox_count = db.scalar(
         select(func.count())

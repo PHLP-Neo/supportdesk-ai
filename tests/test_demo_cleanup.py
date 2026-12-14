@@ -6,6 +6,7 @@ from backend.demo_sandbox import cleanup_expired_sandboxes, provision_sandbox
 from backend.models import Organisation, User
 from backend import demo_routes
 from backend.config import settings
+from backend.auth import COOKIE_NAME
 
 def test_cleanup_removes_only_expired_sandboxes(db_connection, test_account):
     with Session(
@@ -44,6 +45,17 @@ def test_start_demo_reclaims_expired_slot(client, db_connection, monkeypatch):
     first = client.post("/api/v1/demo/start", headers=headers)
     assert first.status_code == 201
     first_org_id = first.json()["organisation_id"]
+
+    original_cookie = client.cookies.get(COOKIE_NAME)
+    assert original_cookie is not None
+
+    reused = client.post("/api/v1/demo/start", headers=headers)
+    assert reused.status_code == 200
+    assert reused.json() == first.json()
+    assert "set-cookie" not in reused.headers
+    assert client.cookies.get(COOKIE_NAME) == original_cookie
+
+    client.cookies.clear()
 
     full = client.post("/api/v1/demo/start", headers=headers)
     assert full.status_code == 503
