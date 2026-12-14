@@ -4,6 +4,9 @@ from sqlalchemy.orm import Session
 
 from backend.models import Ticket
 from backend.config import settings
+from backend.knowledge_ingest import store_document
+from backend.knowledge_publish import publish_knowledge
+
 from pathlib import Path
 
 TICKETS_URL = "/api/v1/tickets"
@@ -253,3 +256,56 @@ def test_category_suggestion_is_staff_only_and_read_only(
     monkeypatch.setattr(settings, "classifier_model_path", None)
     assert client.post(url, headers=headers).status_code == 503
     assert len(calls) == 1
+
+
+def test_ticket_knowledge_search_returns_citations_only_to_staff(
+    client,
+    ticket_accounts,
+    db_connection,
+):
+    owner = ticket_accounts["owner"]
+    scope = {"organisation_id": owner["organisation_id"], "product_version": "v1"}
+    citation = "https://docs.example.invalid/handling-errors.md"
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db:
+        assert store_document(
+            db,
+            **scope,
+            source_key="handling-errors.md",
+            title="Handling errors",
+            source_url=citation,
+            content=b"Use HTTPException to return an HTTP error.",
+        )
+        publication_id = publish_knowledge(db, **scope).id
+        db.commit()
+
+    sign_in(client, owner)
+    ticket = make_ticket(client)
+    url = f"{TICKETS_URL}/{ticket['id']}/knowledge-search"
+    headers = {"Origin": ORIGIN}
+    query = {"query": "HTTPException", "product_version": "v1"}
+
+    assert client.post(url, headers=headers, json=query).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    assert client.post(url, headers=headers, json=query).status_code == 404
+
+    sign_in(client, ticket_accounts["agent"])
+    response = client.post(url, headers=headers, json=query)
+    assert response.status_code == 200
+    hits = response.json()
+    assert len(hits) == 1
+    assert hits[0]["publication_id"] == publication_id
+    assert hits[0]["source_url"] == citation
+    assert "HTTPException" in hits[0]["passage"]
+
+    wrong_version = client.post(
+        url,
+        headers=headers,
+        json={**query, "product_version": "v2"},
+    )
+    assert wrong_version.status_code == 200
+    assert wrong_version.json() == []

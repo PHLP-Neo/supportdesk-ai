@@ -13,6 +13,7 @@ from backend.auth import CurrentUser, Db
 from backend.models import Comment, Ticket, TicketAuditEvent, User
 from backend.config import settings
 from backend.ticket_classifier import ClassifierUnavailable, suggest_category
+from backend.knowledge_search import KnowledgeHit, search_knowledge
 
 from sqlalchemy.orm import Session
 
@@ -60,6 +61,14 @@ class TicketResponse(BaseModel):
 class CategorySuggestionResponse(BaseModel):
     category: Literal["bug", "documentation", "feature", "question"]
     model_version: str
+
+
+class TicketKnowledgeSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    query: str = Field(min_length=1, max_length=300)
+    product_version: str = Field(min_length=1, max_length=100)
+    limit: int = Field(default=5, ge=1, le=20)
 
 
 class TicketAuditResponse(BaseModel):
@@ -474,4 +483,28 @@ def suggest_ticket_category(
     return CategorySuggestionResponse(
         category=category,
         model_version=model_version,
+    )
+
+
+@router.post(
+    "/{ticket_id}/knowledge-search",
+    response_model=list[KnowledgeHit],
+)
+def search_ticket_knowledge(
+    ticket_id: int,
+    request: TicketKnowledgeSearchRequest,
+    user: CurrentUser,
+    db: Db,
+):
+    ticket = get_visible_ticket(ticket_id, user, db)
+
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+
+    return search_knowledge(
+        db,
+        organisation_id=ticket.organisation_id,
+        product_version=request.product_version,
+        query=request.query,
+        limit=request.limit,
     )
