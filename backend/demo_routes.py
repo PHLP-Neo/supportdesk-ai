@@ -13,6 +13,11 @@ MAX_RETAINED_SANDBOXES = 10
 SANDBOX_PROVISION_LOCK = 384229001
 
 
+@router.get("/status")
+def demo_status() -> dict[str, bool]:
+    return {"enabled": settings.visitor_demo_enabled}
+
+
 @router.post("/start", response_model=UserResponse, status_code=201)
 def start_demo(
     response: Response,

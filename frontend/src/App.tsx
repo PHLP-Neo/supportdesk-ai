@@ -17,6 +17,7 @@ export default function App() {
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [demoEnabled, setDemoEnabled] = useState(false)
   const handleSessionExpired = useCallback(() => {
     setUser(null)
     setError('Your session has expired. Please sign in again.')
@@ -24,6 +25,14 @@ export default function App() {
 
   useEffect(() => {
     let active = true
+
+    api.demoStatus()
+      .then(({ enabled }) => {
+        if (active) setDemoEnabled(enabled)
+      })
+      .catch(() => {
+        // The regular sign-in form still works if demo status is unavailable.
+      })
 
     api.me()
       .then((currentUser) => {
@@ -57,6 +66,21 @@ export default function App() {
     try {
       const currentUser = await api.login(email, password)
       setUser(currentUser)
+      setPassword('')
+    } catch (requestError) {
+      setError(errorMessage(requestError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleStartDemo() {
+    setBusy(true)
+    setError('')
+
+    try {
+      const visitor = await api.startDemo()
+      setUser(visitor)
       setPassword('')
     } catch (requestError) {
       setError(errorMessage(requestError))
@@ -155,6 +179,16 @@ export default function App() {
               {busy ? 'Signing in…' : 'Sign in'}
             </button>
           </fieldset>
+          {demoEnabled && (
+            <button
+              type="button"
+              className="btn btn-outline-light w-100 mt-3"
+              onClick={handleStartDemo}
+              disabled={busy}
+            >
+              Try live demo
+            </button>
+          )}
         </form>
       )}
     </main>

@@ -139,6 +139,10 @@ async function request<T>(
 export const api = {
     me: () => request<User>('/auth/me'),
 
+    demoStatus: () => request<{ enabled: boolean }>('/demo/status'),
+
+    startDemo: () => request<User>('/demo/start', 'POST'),
+
     login: (email: string, password: string) =>
         request<User>('/auth/login', 'POST', { email, password }),
 

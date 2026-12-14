@@ -52,6 +52,7 @@ services:
       STORAGE_BUCKET: ${STORAGE_BUCKET:?Set STORAGE_BUCKET in .env}
       ALLOWED_ORIGINS: '${ALLOWED_ORIGINS:-["http://127.0.0.1:8001","http://localhost:8001"]}'
       SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-false}"
+      VISITOR_DEMO_ENABLED: "${VISITOR_DEMO_ENABLED:-false}"
     ports:
       - "127.0.0.1:8001:8000"
     depends_on:
