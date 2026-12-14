@@ -12,6 +12,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text as sql_text,
 )
 
 from sqlalchemy.orm import Mapped, mapped_column
@@ -424,3 +425,30 @@ class KnowledgeChunk(Base):
     start_word: Mapped[int] = mapped_column()
     end_word: Mapped[int] = mapped_column()
     text: Mapped[str] = mapped_column(Text)
+
+
+class KnowledgePublication(Base):
+    __tablename__ = "knowledge_publications"
+
+    __table_args__ = (
+        Index(
+            "uq_knowledge_publications_current",
+            "organisation_id",
+            "product_version",
+            unique=True,
+            postgresql_where=sql_text("is_current"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"),
+    )
+    product_version: Mapped[str] = mapped_column(String(100))
+    is_current: Mapped[bool] = mapped_column(
+        server_default=sql_text("false"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
