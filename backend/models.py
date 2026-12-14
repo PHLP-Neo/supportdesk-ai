@@ -282,6 +282,7 @@ class TicketAuditEvent(Base):
         server_default=func.now(),
     )
 
+
 class Attachment(Base):
     __tablename__ = "attachments"
 
@@ -341,6 +342,58 @@ class Attachment(Base):
 
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     sha256: Mapped[str] = mapped_column(CHAR(64))
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+
+class KnowledgeDocument(Base):
+    __tablename__ = "knowledge_documents"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "organisation_id",
+            "product_version",
+            "source_key",
+            name="uq_knowledge_documents_org_version_source",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"),
+    )
+    product_version: Mapped[str] = mapped_column(String(100))
+    source_key: Mapped[str] = mapped_column(String(300))
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+
+class KnowledgeDocumentRevision(Base):
+    __tablename__ = "knowledge_document_revisions"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id",
+            "content_sha256",
+            "chunker_version",
+            name="uq_knowledge_revisions_document_hash_chunker",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_documents.id"),
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    source_url: Mapped[str] = mapped_column(Text)
+    content_sha256: Mapped[str] = mapped_column(CHAR(64))
+    chunker_version: Mapped[str] = mapped_column(String(50))
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
