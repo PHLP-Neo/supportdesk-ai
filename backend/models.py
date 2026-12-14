@@ -508,4 +508,3 @@ class KnowledgePublicationDocument(Base):
     organisation_id: Mapped[int] = mapped_column()
     product_version: Mapped[str] = mapped_column(String(100))
     revision_id: Mapped[int] = mapped_column()
-
