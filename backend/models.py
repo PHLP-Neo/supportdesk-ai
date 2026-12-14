@@ -360,6 +360,12 @@ class KnowledgeDocument(Base):
             "source_key",
             name="uq_knowledge_documents_org_version_source",
         ),
+        UniqueConstraint(
+            "id",
+            "organisation_id",
+            "product_version",
+            name="uq_knowledge_documents_id_scope",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -384,6 +390,11 @@ class KnowledgeDocumentRevision(Base):
             "content_sha256",
             "chunker_version",
             name="uq_knowledge_revisions_document_hash_chunker",
+        ),
+        UniqueConstraint(
+            "id",
+            "document_id",
+            name="uq_knowledge_revisions_id_document",
         ),
     )
 
@@ -438,6 +449,12 @@ class KnowledgePublication(Base):
             unique=True,
             postgresql_where=sql_text("is_current"),
         ),
+        UniqueConstraint(
+            "id",
+            "organisation_id",
+            "product_version",
+            name="uq_knowledge_publications_id_scope",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -452,3 +469,43 @@ class KnowledgePublication(Base):
         DateTime(timezone=True),
         server_default=func.now(),
     )
+
+
+class KnowledgePublicationDocument(Base):
+    __tablename__ = "knowledge_publication_documents"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["publication_id", "organisation_id", "product_version"],
+            [
+                "knowledge_publications.id",
+                "knowledge_publications.organisation_id",
+                "knowledge_publications.product_version",
+            ],
+            name="fk_knowledge_pub_documents_publication_scope",
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "organisation_id", "product_version"],
+            [
+                "knowledge_documents.id",
+                "knowledge_documents.organisation_id",
+                "knowledge_documents.product_version",
+            ],
+            name="fk_knowledge_pub_documents_document_scope",
+        ),
+        ForeignKeyConstraint(
+            ["revision_id", "document_id"],
+            [
+                "knowledge_document_revisions.id",
+                "knowledge_document_revisions.document_id",
+            ],
+            name="fk_knowledge_pub_documents_revision_document",
+        ),
+    )
+
+    publication_id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(primary_key=True)
+    organisation_id: Mapped[int] = mapped_column()
+    product_version: Mapped[str] = mapped_column(String(100))
+    revision_id: Mapped[int] = mapped_column()
+
