@@ -14,6 +14,13 @@ from backend.models import Comment, Ticket, TicketAuditEvent, User
 from backend.config import settings
 from backend.ticket_classifier import ClassifierUnavailable, suggest_category
 from backend.knowledge_search import KnowledgeHit, search_knowledge
+from backend.reply_draft import (
+    DraftProviderUnavailable,
+    InvalidDraftResponse,
+    ReplyDraft,
+    draft_reply,
+    generate_draft_text,
+)
 
 from sqlalchemy.orm import Session
 
@@ -508,3 +515,41 @@ def search_ticket_knowledge(
         query=request.query,
         limit=request.limit,
     )
+
+
+@router.post(
+    "/{ticket_id}/reply-draft",
+    response_model=ReplyDraft,
+)
+def suggest_ticket_reply(
+    ticket_id: int,
+    request: TicketKnowledgeSearchRequest,
+    user: CurrentUser,
+    db: Db,
+):
+    ticket = get_visible_ticket(ticket_id, user, db)
+
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+
+    hits = search_knowledge(
+        db,
+        organisation_id=ticket.organisation_id,
+        product_version=request.product_version,
+        query=request.query,
+        limit=min(request.limit, 5),
+    )
+
+    try:
+        return draft_reply(
+            title=ticket.title,
+            description=ticket.description,
+            hits=hits,
+            generate=generate_draft_text,
+        )
+    except DraftProviderUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Draft model unavailable") from exc
+    except InvalidDraftResponse as exc:
+        raise HTTPException(
+            status_code=502, detail="Draft model returned an invalid response"
+        ) from exc

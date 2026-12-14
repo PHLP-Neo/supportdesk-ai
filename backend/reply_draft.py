@@ -81,3 +81,11 @@ def draft_reply(
         result.draft,
         tuple(evidence[source_id] for source_id in source_ids),
     )
+
+
+class DraftProviderUnavailable(RuntimeError):
+    pass
+
+
+def generate_draft_text(_prompt: str) -> str:
+    raise DraftProviderUnavailable("Draft model provider is not configured")

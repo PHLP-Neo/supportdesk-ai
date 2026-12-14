@@ -1,4 +1,6 @@
 import pytest
+import json
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -309,3 +311,86 @@ def test_ticket_knowledge_search_returns_citations_only_to_staff(
     )
     assert wrong_version.status_code == 200
     assert wrong_version.json() == []
+
+
+def test_ticket_reply_draft_uses_published_evidence_without_posting(
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+):
+    owner = ticket_accounts["owner"]
+    scope = {"organisation_id": owner["organisation_id"], "product_version": "v1"}
+    citation = "https://docs.example.invalid/handling-errors.md"
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db:
+        assert store_document(
+            db,
+            **scope,
+            source_key="handling-errors.md",
+            title="Handling errors",
+            source_url=citation,
+            content=b"Raise HTTPException to return an HTTP error.",
+        )
+        publish_knowledge(db, **scope)
+        db.commit()
+
+    sign_in(client, owner)
+    ticket = make_ticket(client, title="How do I return an HTTP error?")
+    ticket_url = f"{TICKETS_URL}/{ticket['id']}"
+    draft_url = f"{ticket_url}/reply-draft"
+    headers = {"Origin": ORIGIN}
+    query = {"query": "HTTPException", "product_version": "v1"}
+
+    assert client.post(draft_url, headers=headers, json=query).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    assert client.post(draft_url, headers=headers, json=query).status_code == 404
+
+    sign_in(client, ticket_accounts["agent"])
+    before_comments = client.get(f"{ticket_url}/comments")
+    assert before_comments.status_code == 200
+    assert client.post(draft_url, headers=headers, json=query).status_code == 503
+
+    prompts = []
+
+    def controlled_response(prompt):
+        prompts.append(prompt)
+        inputs = json.loads(prompt.split("\n\n", 1)[1])
+        assert inputs["ticket"]["title"] == ticket["title"]
+        passage = inputs["passages"][0]
+        assert "HTTPException" in passage["text"]
+        return json.dumps(
+            {
+                "status": "draft",
+                "draft": "Raise HTTPException to return an HTTP error.",
+                "source_ids": [passage["id"]],
+            }
+        )
+
+    monkeypatch.setattr("backend.tickets.generate_draft_text", controlled_response)
+
+    response = client.post(draft_url, headers=headers, json=query)
+    assert response.status_code == 200
+    draft = response.json()
+    assert draft["status"] == "draft"
+    assert draft["citations"][0]["source_url"] == citation
+
+    empty = client.post(
+        draft_url,
+        headers=headers,
+        json={**query, "product_version": "v2"},
+    )
+    assert empty.status_code == 200
+    assert empty.json() == {
+        "status": "insufficient_evidence",
+        "text": None,
+        "citations": [],
+    }
+    assert len(prompts) == 1
+
+    assert client.get(ticket_url).json() == ticket
+    assert client.get(f"{ticket_url}/comments").json() == before_comments.json()
