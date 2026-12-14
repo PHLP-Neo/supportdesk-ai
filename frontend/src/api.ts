@@ -13,6 +13,17 @@ export type CategorySuggestion = {
     model_version: string
 }
 
+export type KnowledgeHit = {
+    publication_id: number
+    revision_id: number
+    chunk_id: number
+    title: string
+    source_url: string
+    ordinal: number
+    passage: string
+    score: number
+}
+
 export type TicketCategory =
     | 'bug'
     | 'feature'
@@ -183,6 +194,13 @@ export const api = {
             `/tickets/${ticketId}/category-suggestion`,
             'POST',
             ),
+
+    searchTicketKnowledge: (ticketId: number, query: string, productVersion: string) =>
+        request<KnowledgeHit[]>(`/tickets/${ticketId}/knowledge-search`, 'POST', {
+            query,
+            product_version: productVersion,
+            limit: 3,
+                }),
 
     updateTicket: (ticketId: number, update: TicketUpdate) =>
         request<Ticket>(

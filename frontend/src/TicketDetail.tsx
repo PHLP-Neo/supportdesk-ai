@@ -5,6 +5,7 @@ import Comments from './Comments'
 import TicketHistory from './TicketHistory'
 import TicketEditor from './TicketEditor'
 import Attachments from './Attachments'
+import TicketKnowledgeSearch from './TicketKnowledgeSearch'
 
 type TicketDetailProps = {
     ticketId: number
@@ -134,6 +135,14 @@ export default function TicketDetail({
                             />
                         )}
                     </dl>
+
+                    {(role === 'agent' || role === 'admin') && (
+                        <TicketKnowledgeSearch
+                            key={ticket.id}
+                            ticketId={ticket.id}
+                            onSessionExpired={onSessionExpired}
+                        />
+                    )}
 
                     <Attachments
                         key={`attachments-${ticket.id}`}
