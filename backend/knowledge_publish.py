@@ -1,6 +1,9 @@
+import argparse
+
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from backend.database import engine
 from backend.models import (
     KnowledgeDocument,
     KnowledgeDocumentRevision,
@@ -70,3 +73,27 @@ def publish_knowledge(
     publication.is_current = True
     db.flush()
     return publication
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Publish imported knowledge documents")
+    parser.add_argument("--organisation-id", type=int, required=True)
+    parser.add_argument("--product-version", required=True)
+    args = parser.parse_args()
+
+    try:
+        with Session(engine) as db, db.begin():
+            publication = publish_knowledge(
+                db,
+                organisation_id=args.organisation_id,
+                product_version=args.product_version,
+            )
+            publication_id = publication.id
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    print(f"Published snapshot {publication_id}")
+
+
+if __name__ == "__main__":
+    main()
