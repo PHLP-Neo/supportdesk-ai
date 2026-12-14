@@ -29,5 +29,6 @@ class Settings(BaseSettings):
     )
 
     visitor_demo_enabled: bool = False
+    classifier_model_path: Path | None = None
 
 settings = Settings()

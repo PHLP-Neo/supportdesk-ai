@@ -3,6 +3,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.models import Ticket
+from backend.config import settings
+from pathlib import Path
 
 TICKETS_URL = "/api/v1/tickets"
 ORIGIN = "http://127.0.0.1:8000"
@@ -214,3 +216,40 @@ def test_ticket_creation_requires_trusted_origin(client, test_account, origin):
 
     assert response.status_code == 403
     assert client.get(TICKETS_URL).json() == []
+
+
+def test_category_suggestion_is_staff_only_and_read_only(
+    client,
+    ticket_accounts,
+    monkeypatch,
+):
+    sign_in(client, ticket_accounts["owner"])
+    ticket = make_ticket(client)
+    url = f"{TICKETS_URL}/{ticket['id']}/category-suggestion"
+    headers = {"Origin": ORIGIN}
+    model_path = Path("test-classifier.joblib")
+    calls = []
+
+    def fake_suggestion(path, title, description):
+        calls.append((path, title, description))
+        return "bug", "test-v1"
+
+    monkeypatch.setattr(settings, "classifier_model_path", model_path)
+    monkeypatch.setattr("backend.tickets.suggest_category", fake_suggestion)
+
+    assert client.post(url, headers=headers).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    assert client.post(url, headers=headers).status_code == 404
+    assert calls == []
+
+    sign_in(client, ticket_accounts["agent"])
+    response = client.post(url, headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"category": "bug", "model_version": "test-v1"}
+    assert calls == [(model_path, ticket["title"], ticket["description"])]
+    assert client.get(f"{TICKETS_URL}/{ticket['id']}").json() == ticket
+
+    monkeypatch.setattr(settings, "classifier_model_path", None)
+    assert client.post(url, headers=headers).status_code == 503
+    assert len(calls) == 1

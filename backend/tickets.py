@@ -11,6 +11,9 @@ from pydantic import (
 from sqlalchemy import func, select, update
 from backend.auth import CurrentUser, Db
 from backend.models import Comment, Ticket, TicketAuditEvent, User
+from backend.config import settings
+from backend.ticket_classifier import ClassifierUnavailable, suggest_category
+
 from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/api/v1/tickets", tags=["tickets"])
@@ -52,6 +55,11 @@ class TicketResponse(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+
+
+class CategorySuggestionResponse(BaseModel):
+    category: Literal["bug", "documentation", "feature", "question"]
+    model_version: str
 
 
 class TicketAuditResponse(BaseModel):
@@ -431,3 +439,39 @@ def list_ticket_assignees(
     )
 
     return db.scalars(statement).all()
+
+
+@router.post(
+    "/{ticket_id}/category-suggestion",
+    response_model=CategorySuggestionResponse,
+)
+def suggest_ticket_category(
+    ticket_id: int,
+    user: CurrentUser,
+    db: Db,
+):
+    ticket = get_visible_ticket(ticket_id, user, db)
+
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+
+    path = settings.classifier_model_path
+    if path is None:
+        raise HTTPException(status_code=503, detail="Ticket classifier unavailable")
+
+    try:
+        category, model_version = suggest_category(
+            path,
+            ticket.title,
+            ticket.description,
+        )
+    except ClassifierUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Ticket classifier unavailable",
+        ) from exc
+
+    return CategorySuggestionResponse(
+        category=category,
+        model_version=model_version,
+    )
