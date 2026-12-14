@@ -30,5 +30,7 @@ class Settings(BaseSettings):
 
     visitor_demo_enabled: bool = False
     classifier_model_path: Path | None = None
+    openai_api_key: SecretStr | None = None
+    draft_model: str | None = None
 
 settings = Settings()
