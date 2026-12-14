@@ -23,6 +23,28 @@ A post-test snapshot showed 87.41 MiB for the API, 71.16 MiB for storage and 17.
 
 For rollback, restore the previous frontend symlink, retag `supportdesk-ai:rollback-v0.1.0` as `supportdesk-ai:dev` and recreate only the API. Preserve the additive table and storage volume. A PostgreSQL dump excludes the file bytes. Back up both stores and rehearse recovery together before relying on attachment recovery.
 
+## Local attachment recovery rehearsal (14 December 2026)
+
+The Playwright environment retained all 11 files after container replacement. A separate restore then recovered all 11 files from backups. The original volume stayed intact throughout.
+
+| Resource | Playwright source | Isolated restore |
+|---|---|---|
+| PostgreSQL database | `supportdesk_e2e` | `supportdesk_recovery` |
+| Compose project | `supportdesk-e2e` | `supportdesk-recovery` |
+| SeaweedFS 4.57 host port | 8334 | 8335 |
+| Docker volume | `supportdesk-e2e_storage_e2e_data` | `supportdesk-recovery_storage_e2e_data` |
+
+Both instances use the bucket name `supportdesk-e2e`. Keep test credentials separate from production.
+
+1. Pause test runs and other writers for the entire backup. Record the attachment count, keys, sizes and SHA-256 values. Verify the source bytes before backup.
+2. Create a custom PostgreSQL dump with `pg_dump -Fc`. Stop only the source storage service, mount its volume read-only in a helper container and archive its contents with `tar --sparse -czf`. Restart the source service even if archiving fails. Verify both archive checksums before restoring.
+3. Restore the dump into a fresh database with `pg_restore --exit-on-error --single-transaction`. Use a separate Compose project and host port. Create the recovery container without starting it, confirm the new volume is empty and extract the storage archive there. Start the recovery service.
+4. Point the checks at the recovered database and storage endpoint. Verify the migration revision, run `python -m backend.check_storage` and `python -m backend.reconcile_attachments`, then download each object. Compare byte length and SHA-256 against the restored rows and compare the resulting manifest with the pre-backup baseline.
+
+The restore used revision `606fa552fb97`. All 11 keys matched with zero missing or orphan candidates. Every file passed both byte checks. In database object-key order, the SHA-256 of the concatenated UTF-8 keys and corresponding lowercase file digests matched the source at `4995470eab04be89a8610021d1a8a0674371b8bada14535ef25548a72110db2b`. This digest belongs to the original fixture set. Generate a fresh baseline when fixtures change.
+
+This exercise covered local recovery with writes paused. Production still needs a coordinated off-host backup of both stores and an isolated restore drill using that backup.
+
 ### v0.1.0 release record
 
 - The VM switched from `84824b9` to a detached checkout of `7ea16f2`. Both archives were built locally and passed `sha256sum -c` on the VM.
