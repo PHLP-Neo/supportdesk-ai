@@ -399,3 +399,28 @@ class KnowledgeDocumentRevision(Base):
         DateTime(timezone=True),
         server_default=func.now(),
     )
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "revision_id",
+            "ordinal",
+            name="uq_knowledge_chunks_revision_ordinal",
+        ),
+        CheckConstraint(
+            "ordinal >= 0 AND start_word >= 0 AND end_word > start_word",
+            name="ck_knowledge_chunks_valid_offsets",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    revision_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_document_revisions.id"),
+    )
+    ordinal: Mapped[int] = mapped_column()
+    start_word: Mapped[int] = mapped_column()
+    end_word: Mapped[int] = mapped_column()
+    text: Mapped[str] = mapped_column(Text)
