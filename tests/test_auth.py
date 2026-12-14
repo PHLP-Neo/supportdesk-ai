@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from backend.auth import COOKIE_NAME, hash_token
-from backend.models import LoginSession
+from backend.models import LoginSession, Organisation
 
 AUTH_URL = "/api/v1/auth"
 ORIGIN = "http://127.0.0.1:8000"
@@ -94,6 +94,41 @@ def test_expired_session_is_rejected(client, test_account, db_connection):
     response = client.get(f"{AUTH_URL}/me")
 
     assert response.status_code == 401
+
+
+def test_sandbox_expiry_invalidates_existing_session(
+    client,
+    test_account,
+    db_connection,
+):
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as session:
+        organisation = session.get(
+            Organisation,
+            test_account["organisation_id"],
+        )
+        assert organisation is not None
+        organisation.demo_expires_at = datetime.now(UTC) + timedelta(minutes=5)
+        session.commit()
+
+    assert login(client, test_account).status_code == 200
+    assert client.get(f"{AUTH_URL}/me").status_code == 200
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as session:
+        organisation = session.get(
+            Organisation,
+            test_account["organisation_id"],
+        )
+        assert organisation is not None
+        organisation.demo_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    assert client.get(f"{AUTH_URL}/me").status_code == 401
 
 
 def test_logout_revokes_the_old_token(client, test_account):

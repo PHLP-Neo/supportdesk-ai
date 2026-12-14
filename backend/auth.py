@@ -5,12 +5,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from backend.config import settings
 from backend.database import get_db
-from backend.models import LoginSession, User
+from backend.models import LoginSession, Organisation, User
 from backend.security import hash_password, verify_password
 
 router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
@@ -47,12 +47,18 @@ def get_current_user(
     if token is None or len(token) != 43:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
+    now = datetime.now(UTC)
     user = db.execute(
         select(User)
         .join(LoginSession, LoginSession.user_id == User.id)
+        .join(Organisation, Organisation.id == User.organisation_id)
         .where(
             LoginSession.token_hash == hash_token(token),
-            LoginSession.expires_at > datetime.now(UTC),
+            LoginSession.expires_at > now,
+            or_(
+                Organisation.demo_expires_at.is_(None),
+                Organisation.demo_expires_at > now,
+            ),
         )
     ).scalar_one_or_none()
 
