@@ -29,7 +29,7 @@ class LoginRequest(BaseModel):
 
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-
+    is_demo: bool = False
     id: int
     organisation_id: int
     email: str
@@ -147,12 +147,21 @@ def login(
     create_login_session(db, response, user, token, deadline=deadline)
     db.commit()
 
-    return user
+    return UserResponse.model_validate(user).model_copy(
+        update={"is_demo": deadline is not None},
+    )
 
 
 @router.get("/me", response_model=UserResponse)
-def me(user: CurrentUser):
-    return user
+def me(user: CurrentUser, db: Db):
+    deadline = db.scalar(
+        select(Organisation.demo_expires_at).where(
+            Organisation.id == user.organisation_id
+        )
+    )
+    return UserResponse.model_validate(user).model_copy(
+        update={"is_demo": deadline is not None},
+    )
 
 
 @router.post("/logout", status_code=204)

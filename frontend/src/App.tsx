@@ -132,6 +132,7 @@ export default function App() {
             key={user.id}
             role={user.role}
             onSessionExpired={handleSessionExpired}
+            canUploadAttachments={!user.is_demo}
           />
         </section>
       ) : (

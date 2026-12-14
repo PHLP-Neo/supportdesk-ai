@@ -3,6 +3,7 @@ export type User = {
     organisation_id: number
     email: string
     role: 'customer' | 'agent' | 'admin'
+    is_demo: boolean
 }
 
 export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent'

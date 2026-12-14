@@ -54,7 +54,14 @@ def test_login_sets_cookie_and_identifies_user(client, test_account):
     response = login(client, test_account)
 
     assert response.status_code == 200
-    assert set(response.json()) == {"id", "organisation_id", "email", "role"}
+    assert set(response.json()) == {
+        "id",
+        "organisation_id",
+        "email",
+        "role",
+        "is_demo",
+    }
+    assert response.json()["is_demo"] is False
 
     cookie_header = response.headers["set-cookie"].lower()
     assert "httponly" in cookie_header
@@ -64,7 +71,11 @@ def test_login_sets_cookie_and_identifies_user(client, test_account):
 
     assert response.status_code == 200
     assert response.json() == {
-        key: test_account[key] for key in ["id", "organisation_id", "email", "role"]
+        "id": test_account["id"],
+        "organisation_id": test_account["organisation_id"],
+        "email": test_account["email"],
+        "role": test_account["role"],
+        "is_demo": False,
     }
 
 
@@ -115,7 +126,11 @@ def test_sandbox_expiry_invalidates_existing_session(
 
     response = login(client, test_account)
     assert response.status_code == 200
-    assert client.get(f"{AUTH_URL}/me").status_code == 200
+    assert response.json()["is_demo"] is True
+
+    me_response = client.get(f"{AUTH_URL}/me")
+    assert me_response.status_code == 200
+    assert me_response.json()["is_demo"] is True
 
     cookie_parts = response.headers["set-cookie"].lower().split("; ")
     max_age = next(part for part in cookie_parts if part.startswith("max-age="))

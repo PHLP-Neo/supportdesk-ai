@@ -5,6 +5,7 @@ import UploadAttachments from './UploadAttachments'
 
 type AttachmentsProps = {
     ticketId: number
+    canUploadAttachments: boolean
     onSessionExpired: () => void
 }
 
@@ -22,6 +23,7 @@ function formatFileSize(bytes: number): string {
 
 export default function Attachments({
     ticketId,
+    canUploadAttachments,
     onSessionExpired,
 }: AttachmentsProps) {
     const [attachments, setAttachments] = useState<Attachment[]>([])
@@ -71,8 +73,13 @@ export default function Attachments({
     return (
         <section className="border-top pt-4 mt-4">
             <h4 className="h6 mb-3">Attachments</h4>
+            {!canUploadAttachments && (
+                <p className="small text-body-secondary">
+                    Uploads are disabled in the visitor demo.
+                </p>
+            )}
 
-            {!error && (!loading || refresh > 0) && (
+            {canUploadAttachments && !error && (!loading || refresh > 0) && (
                 <UploadAttachments
                     ticketId={ticketId}
                     attachmentCount={attachments.length}

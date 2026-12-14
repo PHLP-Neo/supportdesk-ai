@@ -12,6 +12,7 @@ type TicketDetailProps = {
     onClose: () => void
     onUpdated: (ticket: Ticket) => void
     onSessionExpired: () => void
+    canUploadAttachments: boolean
 }
 
 export default function TicketDetail({
@@ -19,6 +20,7 @@ export default function TicketDetail({
     role,
     onClose,
     onUpdated,
+    canUploadAttachments,
     onSessionExpired,
 }: TicketDetailProps) {
     const [ticket, setTicket] = useState<Ticket | null>(null)
@@ -136,6 +138,7 @@ export default function TicketDetail({
                     <Attachments
                         key={`attachments-${ticket.id}`}
                         ticketId={ticket.id}
+                        canUploadAttachments={canUploadAttachments}
                         onSessionExpired={onSessionExpired}
                     />
 

@@ -10,10 +10,12 @@ const PAGE_SIZE = 20
 type TicketsProps = {
     role: User['role']
     onSessionExpired: () => void
+    canUploadAttachments: boolean
 }
 
 export default function Tickets({
     role,
+    canUploadAttachments,
     onSessionExpired,
 }: TicketsProps) {
     const [tickets, setTickets] = useState<Ticket[]>([])
@@ -85,6 +87,7 @@ export default function Tickets({
                     key={selectedTicketId}
                     ticketId={selectedTicketId}
                     role={role}
+                    canUploadAttachments={canUploadAttachments}
                     onClose={() => setSelectedTicketId(null)}
                     onUpdated={handleTicketUpdated}
                     onSessionExpired={onSessionExpired}

@@ -44,6 +44,8 @@ def start_demo(
         token,
         deadline=organisation.demo_expires_at,
     )
-    result = UserResponse.model_validate(customer)
+    result = UserResponse.model_validate(customer).model_copy(
+        update={"is_demo": True},
+    )
     db.commit()
     return result
