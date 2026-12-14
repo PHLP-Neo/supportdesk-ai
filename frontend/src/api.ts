@@ -30,6 +30,17 @@ export type Ticket = {
     updated_at: string
 }
 
+export type Attachment = {
+    id: number
+    ticket_id: number
+    uploaded_by_id: number
+    original_filename: string
+    content_type: string
+    size_bytes: number
+    sha256: string
+    created_at: string
+}
+
 export type TicketCreate = {
     title: string
     description: string
@@ -92,13 +103,20 @@ async function request<T>(
     method = 'GET',
     body?: unknown,
 ): Promise<T> {
+
+    const isFormData = body instanceof FormData
+
     const response = await fetch(`/api/v1${path}`, {
         method,
         credentials: 'same-origin',
-        headers: body === undefined
+        headers: body === undefined || isFormData
             ? undefined
             : { 'Content-Type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: body === undefined
+            ? undefined
+            : isFormData
+                ? body
+                : JSON.stringify(body),
     })
 
     if (!response.ok) {
@@ -171,4 +189,26 @@ export const api = {
         request<TicketAuditEvent[]>(
             `/tickets/${ticketId}/history?offset=${offset}&limit=${limit}`,
             ),
+
+    listAttachments: (ticketId: number) =>
+        request<Attachment[]>(
+            `/tickets/${ticketId}/attachments`,
+        ),
+
+    uploadAttachment: (ticketId: number, file: File) => {
+        const formData = new FormData()
+        formData.append('file', file)
+
+        return request<Attachment>(
+            `/tickets/${ticketId}/attachments`,
+            'POST',
+            formData,
+        )
+    },
+
+    attachmentDownloadUrl: (
+        ticketId: number,
+        attachmentId: number,
+    ) =>
+        `/api/v1/tickets/${ticketId}/attachments/${attachmentId}/download`,
   }

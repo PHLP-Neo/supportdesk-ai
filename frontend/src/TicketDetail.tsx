@@ -4,6 +4,7 @@ import type { Ticket, User } from './api'
 import Comments from './Comments'
 import TicketHistory from './TicketHistory'
 import TicketEditor from './TicketEditor'
+import Attachments from './Attachments'
 
 type TicketDetailProps = {
     ticketId: number
@@ -131,6 +132,13 @@ export default function TicketDetail({
                             />
                         )}
                     </dl>
+
+                    <Attachments
+                        key={`attachments-${ticket.id}`}
+                        ticketId={ticket.id}
+                        onSessionExpired={onSessionExpired}
+                    />
+
                     <Comments
                         key={ticket.id}
                         ticketId={ticket.id}
