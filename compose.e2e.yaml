@@ -1,0 +1,23 @@
+services:
+  storage-e2e:
+    image: chrislusf/seaweedfs:4.57
+    entrypoint: ["weed"]
+    command:
+      - mini
+      - -dir=/data
+      - -ip.bind=0.0.0.0
+      - -s3.port=8333
+      - -mq.broker=false
+      - -admin.ui=false
+      - -webdav=false
+    environment:
+      AWS_ACCESS_KEY_ID: playwright-access
+      AWS_SECRET_ACCESS_KEY: playwright-secret
+      S3_BUCKET: supportdesk-e2e
+    ports:
+      - "127.0.0.1:8334:8333"
+    volumes:
+      - storage_e2e_data:/data
+
+volumes:
+  storage_e2e_data:

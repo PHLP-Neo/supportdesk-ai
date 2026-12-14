@@ -103,6 +103,42 @@ jobs:
           POSTGRES_DB: supportdesk_e2e
         run: python -m backend.seed_e2e
 
+      - name: Start E2E object storage
+        run: |
+          docker compose -p supportdesk-e2e \
+            -f compose.e2e.yaml up -d
+
+      - name: Wait for E2E object storage
+        env:
+          STORAGE_ENDPOINT: "http://127.0.0.1:8334"
+          STORAGE_ACCESS_KEY: playwright-access
+          STORAGE_SECRET_KEY: playwright-secret
+          STORAGE_BUCKET: supportdesk-e2e
+        run: |
+          for attempt in {1..20}; do
+            if python -m backend.check_storage; then
+              exit 0
+            fi
+
+            echo "Waiting for object storage (attempt $attempt)..."
+            sleep 3
+          done
+
+          echo "Object storage failed to become ready."
+          exit 1
+
       - name: Run Playwright browser tests
         run: npx playwright test
         working-directory: frontend
+
+      - name: Show E2E storage logs on failure
+        if: failure()
+        run: |
+          docker compose -p supportdesk-e2e \
+            -f compose.e2e.yaml logs
+
+      - name: Stop E2E object storage
+        if: always()
+        run: |
+          docker compose -p supportdesk-e2e \
+            -f compose.e2e.yaml down -v

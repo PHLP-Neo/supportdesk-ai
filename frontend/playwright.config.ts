@@ -24,6 +24,10 @@ export default defineConfig({
                 POSTGRES_DB: 'supportdesk_e2e',
                 ALLOWED_ORIGINS: '["http://127.0.0.1:5174"]',
                 SESSION_COOKIE_SECURE: 'false',
+                STORAGE_ENDPOINT: 'http://127.0.0.1:8334',
+                STORAGE_ACCESS_KEY: 'playwright-access',
+                STORAGE_SECRET_KEY: 'playwright-secret',
+                STORAGE_BUCKET: 'supportdesk-e2e',
             },
         },
         {
