@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from backend.attachment_service import prepare_attachment
 from backend.attachment_validation import MAX_FILE_SIZE
 from backend.auth import CurrentUser, Db
-from backend.models import Attachment, Ticket
+from backend.models import Attachment, Ticket, Organisation
 from backend.storage import StorageSettings, create_storage_client
 from backend.tickets import get_visible_ticket, visible_tickets
 from urllib.parse import quote
@@ -61,6 +61,17 @@ def upload_attachment(
         raise HTTPException(
             status_code=404,
             detail="Ticket not found",
+        )
+
+    demo_expires_at = db.scalar(
+        select(Organisation.demo_expires_at).where(
+            Organisation.id == ticket.organisation_id
+        )
+    )
+    if demo_expires_at is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="Uploads are disabled in visitor sandboxes",
         )
 
     content = file.file.read(MAX_FILE_SIZE + 1)

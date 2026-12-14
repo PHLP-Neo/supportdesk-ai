@@ -21,6 +21,7 @@ from starlette.datastructures import Headers
 
 from backend.attachments import upload_attachment
 from backend.database import engine
+from datetime import UTC, datetime, timedelta
 
 ORIGIN = "http://127.0.0.1:8000"
 
@@ -842,3 +843,29 @@ def test_concurrent_uploads_respect_quota(storage_client):
 
             session.commit()
 
+
+def test_visitor_sandbox_upload_does_not_write_to_storage(
+    client,
+    ticket_accounts,
+    attachment_url,
+    storage_client,
+    db_connection,
+):
+    owner = ticket_accounts["owner"]
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as session:
+        organisation = session.get(Organisation, owner["organisation_id"])
+        assert organisation is not None
+        organisation.demo_expires_at = datetime.now(UTC) + timedelta(minutes=5)
+        session.commit()
+
+    response = upload_file(client, attachment_url)
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "Uploads are disabled in visitor sandboxes",
+    }
+    storage_client.put_object.assert_not_called()
