@@ -2,6 +2,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import joblib
 import sklearn
 from sklearn.dummy import DummyClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -63,6 +64,21 @@ model = Pipeline(
 
 print("\nTraining TF-IDF + logistic regression...", flush=True)
 model.fit(X_train, y_train)
+
+artifact_path = DATA_DIR.parents[1] / "models" / "nlbse-tfidf-v1.joblib"
+artifact_path.parent.mkdir(parents=True, exist_ok=True)
+
+joblib.dump(
+    {
+        "model_version": "nlbse-tfidf-v1",
+        "sklearn_version": sklearn.__version__,
+        "model": model,
+    },
+    artifact_path,
+    compress=3,
+)
+print(f"Model saved to: {artifact_path}")
+
 model_predictions = model.predict(X_dev)
 
 results = {}
