@@ -8,6 +8,11 @@ export type User = {
 
 export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent'
 
+export type CategorySuggestion = {
+    category: TicketCategory
+    model_version: string
+}
+
 export type TicketCategory =
     | 'bug'
     | 'feature'
@@ -172,6 +177,12 @@ export const api = {
             'POST',
             comment,
         ),
+
+    suggestTicketCategory: (ticketId: number) =>
+        request<CategorySuggestion>(
+            `/tickets/${ticketId}/category-suggestion`,
+            'POST',
+            ),
 
     updateTicket: (ticketId: number, update: TicketUpdate) =>
         request<Ticket>(

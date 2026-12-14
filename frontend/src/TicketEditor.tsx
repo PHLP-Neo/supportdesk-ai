@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from './api'
 import type {
+    CategorySuggestion,
     Ticket,
     TicketAssignee,
     TicketCategory,
@@ -64,6 +65,8 @@ export default function TicketEditor({
 
     const [loading, setLoading] = useState(true)
     const [busy, setBusy] = useState(false)
+    const [suggesting, setSuggesting] = useState(false)
+    const [suggestion, setSuggestion] = useState<CategorySuggestion | null>(null)
     const [error, setError] = useState('')
     const [conflict, setConflict] = useState(false)
 
@@ -138,10 +141,37 @@ export default function TicketEditor({
             (agent) => agent.id === ticket.assigned_to_id,
     )
 
+    async function handleSuggestCategory() {
+        if (loading || busy || suggesting || conflict) return
+
+        setSuggesting(true)
+        setError('')
+        setSuggestion(null)
+
+        try {
+            const result = await api.suggestTicketCategory(ticket.id)
+            setCategory(result.category)
+            setSuggestion(result)
+        } catch (requestError: unknown) {
+            if (requestError instanceof ApiError && requestError.status === 401) {
+                onSessionExpired()
+                return
+            }
+
+            setError(
+                requestError instanceof Error
+                    ? requestError.message
+                    : 'Unable to suggest a category.',
+            )
+        } finally {
+            setSuggesting(false)
+        }
+    }
+
     async function handleSubmit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault()
 
-        if (loading || busy || conflict || unchanged) return
+        if (loading || busy || suggesting || conflict || unchanged) return
 
         setBusy(true)
         setError('')
@@ -216,7 +246,7 @@ export default function TicketEditor({
             )}
 
             <form onSubmit={handleSubmit}>
-                <fieldset disabled={loading || busy || conflict}>
+                <fieldset disabled={loading || busy || suggesting || conflict}>
 
                     <div className="mb-3">
                         <label
@@ -266,6 +296,21 @@ export default function TicketEditor({
                                 </option>
                             ))}
                         </select>
+                        <button
+                            type="button"
+                            className="btn btn-outline-light btn-sm mt-2"
+                            onClick={handleSuggestCategory}
+                        >
+                            {suggesting ? 'Suggesting…' : 'Suggest category'}
+                        </button>
+
+                        {suggestion && (
+                            <p className="small text-body-secondary mt-2 mb-0" role="status">
+                                Suggested {displayLabel(suggestion.category)}
+                                {' · '}
+                                {suggestion.model_version}
+                            </p>
+                        )}
                     </div>
 
                     <div className="mb-3">
