@@ -29,6 +29,12 @@ class Organisation(Base):
         server_default=func.now(),
     )
 
+    demo_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+
 
 class User(Base):
     __tablename__ = "users"
