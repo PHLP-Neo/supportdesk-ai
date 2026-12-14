@@ -1,10 +1,12 @@
+import pytest
+
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from sqlalchemy.orm import Session
 
 from backend.auth import COOKIE_NAME, hash_token
 from backend.models import LoginSession, Organisation
+from backend.config import settings
 
 AUTH_URL = "/api/v1/auth"
 ORIGIN = "http://127.0.0.1:8000"
@@ -222,3 +224,69 @@ def test_rejected_logout_preserves_session(client, test_account, origin):
 
     assert response.status_code == 403
     assert client.get(f"{AUTH_URL}/me").status_code == 200
+
+
+def test_demo_role_switch_rotates_session_and_keeps_ticket(client, monkeypatch):
+    monkeypatch.setattr(settings, "visitor_demo_enabled", True)
+    headers = {"Origin": ORIGIN}
+
+    started = client.post("/api/v1/demo/start", headers=headers)
+    assert started.status_code == 201
+    customer = started.json()
+    customer_token = client.cookies.get(COOKIE_NAME)
+    assert customer_token is not None
+
+    tickets = client.get("/api/v1/tickets")
+    assert tickets.status_code == 200
+    ticket_id = tickets.json()[0]["id"]
+
+    switched = client.post("/api/v1/demo/role/agent", headers=headers)
+    assert switched.status_code == 200
+    agent = switched.json()
+    assert agent["role"] == "agent"
+    assert agent["is_demo"] is True
+    assert agent["id"] != customer["id"]
+    assert agent["organisation_id"] == customer["organisation_id"]
+
+    agent_token = client.cookies.get(COOKIE_NAME)
+    assert agent_token is not None and agent_token != customer_token
+    assert client.get(f"{AUTH_URL}/me").json() == agent
+    assert client.get(f"/api/v1/tickets/{ticket_id}").status_code == 200
+
+    switched_back = client.post("/api/v1/demo/role/customer", headers=headers)
+    assert switched_back.status_code == 200
+    assert switched_back.json() == customer
+    assert client.get(f"{AUTH_URL}/me").json() == customer
+
+    # Replay each retired cookie after removing the current valid cookie.
+    for retired_token in (customer_token, agent_token):
+        client.cookies.clear()
+        client.cookies.set(COOKIE_NAME, retired_token)
+        assert client.get(f"{AUTH_URL}/me").status_code == 401
+
+
+def test_permanent_customer_cannot_switch_demo_role(
+    client,
+    test_account,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "visitor_demo_enabled", True)
+    signed_in = login(client, test_account)
+    assert signed_in.status_code == 200
+
+    response = client.post("/api/v1/demo/role/agent", headers={"Origin": ORIGIN})
+
+    assert response.status_code == 403
+    assert client.get(f"{AUTH_URL}/me").json() == signed_in.json()
+
+
+def test_demo_visitor_cannot_select_admin(client, monkeypatch):
+    monkeypatch.setattr(settings, "visitor_demo_enabled", True)
+    headers = {"Origin": ORIGIN}
+    started = client.post("/api/v1/demo/start", headers=headers)
+    assert started.status_code == 201
+
+    response = client.post("/api/v1/demo/role/admin", headers=headers)
+
+    assert response.status_code == 422
+    assert client.get(f"{AUTH_URL}/me").json() == started.json()

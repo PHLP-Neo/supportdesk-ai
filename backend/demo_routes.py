@@ -1,12 +1,12 @@
 from fastapi import APIRouter, Cookie, HTTPException, Response
 from sqlalchemy import func, select
-from typing import Annotated
+from typing import Annotated, Literal
 from datetime import UTC, datetime
 
-from backend.auth import COOKIE_NAME, Db, UserResponse, create_login_session
+from backend.auth import COOKIE_NAME, CurrentUser, Db, UserResponse, create_login_session
 from backend.config import settings
 from backend.demo_sandbox import cleanup_expired_sandboxes, provision_sandbox
-from backend.models import Organisation
+from backend.models import Organisation, User
 
 router = APIRouter(prefix="/api/v1/demo", tags=["visitor demo"])
 
@@ -47,6 +47,45 @@ def start_demo(
         deadline=organisation.demo_expires_at,
     )
     result = UserResponse.model_validate(customer).model_copy(
+        update={"is_demo": True},
+    )
+    db.commit()
+    return result
+
+
+@router.post("/role/{role}", response_model=UserResponse)
+def switch_demo_role(
+    role: Literal["customer", "agent"],
+    response: Response,
+    user: CurrentUser,
+    db: Db,
+    token: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
+):
+    if not settings.visitor_demo_enabled:
+        raise HTTPException(status_code=404, detail="Visitor demo is disabled")
+
+    organisation = db.get(Organisation, user.organisation_id)
+    if organisation is None or organisation.demo_expires_at is None:
+        raise HTTPException(status_code=403, detail="Visitor sandbox required")
+
+    target = db.execute(
+        select(User).where(
+            User.organisation_id == organisation.id,
+            User.role == role,
+        )
+    ).scalar_one_or_none()
+
+    if target is None:
+        raise HTTPException(status_code=404, detail="Demo account unavailable")
+
+    create_login_session(
+        db,
+        response,
+        target,
+        token,
+        deadline=organisation.demo_expires_at,
+    )
+    result = UserResponse.model_validate(target).model_copy(
         update={"is_demo": True},
     )
     db.commit()
