@@ -1,12 +1,29 @@
 # SupportDesk AI deployment runbook
 
-Last updated: 13 December 2026 (Asia/Shanghai).
+Last updated: 14 December 2026 (Asia/Shanghai).
 
 ## Current status
 
-**v0.1.0 passed manual acceptance on 13 December 2026.** The developer verified the customer and staff flows at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com). The public build uses commit `7ea16f2`. Later work on `main` includes SeaweedFS and attachment validation. Deploying that branch requires separate storage configuration.
+**v0.2.0 went live on 14 December 2026** at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com). Release commit `5c3b986` passed Application CI #46, including Playwright with isolated SeaweedFS. The developer deployed the release manually.
 
-### Release record
+### v0.2.0 attachment deployment
+
+1. Preserve the current image, frontend symlink target, Compose file, private environment and Nginx configuration. Create a PostgreSQL custom dump and verify the off-host copy by SHA-256. Rehearse restoration and migration in a separate database. Keep secrets and dumps outside Git.
+2. Build the backend and frontend locally from the same commit. Transfer both archives and compare their SHA-256 checksums with the local manifest before loading the image. The public API uses the Compose tag `supportdesk-ai:dev` pointing to `supportdesk-ai:v0.2.0`.
+3. Set `client_max_body_size 6m;` in the HTTPS server block. Validate and reload Nginx. Each upload request carries one file up to 5 MiB. Each ticket allows three files.
+4. Configure unique production `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY` and `STORAGE_BUCKET` in the VM's private `.env`. Retain the HTTPS origin and secure session cookies. Start only storage with `sudo docker compose up -d --no-deps storage`. SeaweedFS 4.57 persists data in `storage_data` at `/data`. The API uses `http://storage:8333`. The host binding is loopback only.
+5. Use a temporary Compose override pointing the API to the new image. Run `python -m backend.check_storage` and `python -m backend.check_storage_roundtrip` in one-off API containers before upgrading. Verify the starting revision, run `python -m alembic upgrade 606fa552fb97` and `python -m alembic check`. The migration from `5150cfcaf953` preserved 2 organisations, 6 users, 3 tickets, 2 comments and 1 audit event. The new attachments table was empty.
+6. Retag the verified release as `supportdesk-ai:dev` and recreate only the API with `sudo docker compose up -d --no-build --no-deps --force-recreate api`. Verify public health and storage before switching the frontend symlink as described below.
+
+### Production checks and recovery
+
+The customer uploaded a 27-byte text file to ticket 4, refreshed and downloaded it. Its SHA-256 matched the original. The developer reported the account checks passed. The denied request returned "Ticket not found". After upload, `sudo docker compose exec api python -m backend.reconcile_attachments` reported one record, one object and zero orphan or missing candidates. This command compares keys only and never deletes files.
+
+A post-test snapshot showed 87.41 MiB for the API, 71.16 MiB for storage and 17.97 MiB for PostgreSQL. The host reported 524 MiB available and 235 MiB swap used. Sustained load remains unmeasured.
+
+For rollback, restore the previous frontend symlink, retag `supportdesk-ai:rollback-v0.1.0` as `supportdesk-ai:dev` and recreate only the API. Preserve the additive table and storage volume. A PostgreSQL dump excludes the file bytes. Back up both stores and rehearse recovery together before relying on attachment recovery.
+
+### v0.1.0 release record
 
 - The VM switched from `84824b9` to a detached checkout of `7ea16f2`. Both archives were built locally and passed `sha256sum -c` on the VM.
 - A custom-format PostgreSQL 17 dump was copied off-host and its SHA-256 verified. Restoring to `supportdesk_restore_test` and rehearsing the two migrations preserved counts of 2 organisations, 6 users and 2 tickets. Production showed the same counts immediately after migration, with zero comments and audit events. Alembic reported no schema drift.
@@ -430,6 +447,7 @@ server {
     include /etc/letsencrypt/options-ssl-nginx.conf;
     ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
 
+    client_max_body_size 6m;
     root /var/www/supportdesk-ai/current;
     index index.html;
 
@@ -476,7 +494,7 @@ Follow the [local setup and test instructions](../README.md) for the current che
 
 ## Remaining work toward the full project release
 
-- Retain `restart: unless-stopped` on both Compose services. Both actual container policies were inspected, and automatic recovery after a VM reboot was verified. A deliberately stopped container remains stopped under this policy.
+- Retain `restart: unless-stopped` on all three Compose services. The earlier reboot check covered the API and PostgreSQL. Verify storage persistence separately. A deliberately stopped container remains stopped under this policy.
 - Automate off-host backups and repeat the restore check with post-release conversations and audit events.
 - Add the planned classifier, retrieval and AI drafting features, with provider credentials confined to the backend and application-level usage limits.
 - Measure first-request and repeated-request latency, memory and swap activity for complete user workflows. Verify the agreed 30-second target rather than inferring it from idle memory.
