@@ -1,10 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from secrets import token_urlsafe
 from uuid import uuid4
-
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from backend.models import Comment, Organisation, Ticket, User
+from backend.models import Comment, Organisation, Ticket, TicketAuditEvent, User
 from backend.security import hash_password
 
 SAMPLE_TICKETS = (
@@ -73,3 +73,23 @@ def provision_sandbox(db: Session) -> tuple[Organisation, User, User]:
     db.flush()
 
     return organisation, customer, agent
+
+
+def cleanup_expired_sandboxes(db: Session, now: datetime) -> int:
+    expired_ids = list(
+        db.scalars(
+            select(Organisation.id)
+            .where(Organisation.demo_expires_at <= now)
+            .order_by(Organisation.id)
+            .with_for_update()
+        )
+    )
+
+    if not expired_ids:
+        return 0
+
+    for model in (TicketAuditEvent, Comment, Ticket, User):
+        db.execute(delete(model).where(model.organisation_id.in_(expired_ids)))
+
+    db.execute(delete(Organisation).where(Organisation.id.in_(expired_ids)))
+    return len(expired_ids)
