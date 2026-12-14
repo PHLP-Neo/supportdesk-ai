@@ -46,6 +46,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
+      STORAGE_ENDPOINT: "http://storage:8333"
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:?Set STORAGE_ACCESS_KEY in .env}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:?Set STORAGE_SECRET_KEY in .env}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:?Set STORAGE_BUCKET in .env}
       ALLOWED_ORIGINS: '${ALLOWED_ORIGINS:-["http://127.0.0.1:8001","http://localhost:8001"]}'
       SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-false}"
     ports:
@@ -53,6 +57,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      storage:
+        condition: service_started
 volumes:
   postgres_data:
   storage_data:
