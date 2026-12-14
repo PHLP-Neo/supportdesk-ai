@@ -206,3 +206,42 @@ test('stale ticket updates cannot overwrite newer changes', async ({
         secondPage.getByText(/Updated by user #/),
     ).toHaveCount(1)
 })
+
+test('staff can review and override a category suggestion before saving', async ({ page }) => {
+    const title = `E2E category suggestion ${crypto.randomUUID()}`
+
+    await signIn(page, 'agent.a@example.com')
+    await page.getByLabel('Title').fill(title)
+    await page.getByLabel('Description').fill('Export crashes after the update.')
+    await page.getByRole('button', { name: 'Create ticket' }).click()
+    await expect(page.getByText(/Ticket #\d+ created\./)).toBeVisible()
+
+    await page.route('**/api/v1/tickets/*/category-suggestion', async (route) => {
+        await route.fulfill({
+            json: { category: 'bug', model_version: 'test-v1' },
+        })
+    })
+
+    await openTicket(page, title)
+    const category = page.getByLabel('Category', { exact: true })
+    const suggest = page.getByRole('button', { name: 'Suggest category' })
+
+    await expect(category).toHaveValue('')
+    await suggest.click()
+    await expect(category).toHaveValue('bug')
+    await expect(page.getByText('Suggested bug · test-v1')).toBeVisible()
+
+    await page.getByRole('button', { name: 'Close details' }).click()
+    await openTicket(page, title)
+    await expect(category).toHaveValue('')
+
+    await suggest.click()
+    await expect(category).toHaveValue('bug')
+    await category.selectOption('question')
+    await page.getByRole('button', { name: 'Save changes' }).click()
+    await expect(page.getByText('Category: Not set → question')).toBeVisible()
+
+    await page.reload()
+    await openTicket(page, title)
+    await expect(category).toHaveValue('question')
+})
