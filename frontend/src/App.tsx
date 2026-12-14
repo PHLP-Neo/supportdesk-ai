@@ -89,6 +89,26 @@ export default function App() {
     }
   }
 
+  async function handleSwitchDemoRole() {
+    if (!user?.is_demo || busy) return
+
+    const targetRole = user.role === 'agent' ? 'customer' : 'agent'
+    setBusy(true)
+    setError('')
+
+    try {
+      setUser(await api.switchDemoRole(targetRole))
+    } catch (requestError) {
+      if (requestError instanceof ApiError && requestError.status === 401) {
+        handleSessionExpired()
+      } else {
+        setError(errorMessage(requestError))
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function handleLogout() {
     setBusy(true)
     setError('')
@@ -119,6 +139,19 @@ export default function App() {
           <h2 className="h4 mb-4">Signed in</h2>
           <p>{user.email}</p>
           <p>Role: {user.role}</p>
+
+          {user.is_demo && (
+            <button
+              type="button"
+              onClick={handleSwitchDemoRole}
+              disabled={busy}
+              className="btn btn-outline-light me-2 mb-4"
+            >
+              {user.role === 'agent'
+                ? 'Switch to customer view'
+                : 'Switch to agent view'}
+            </button>
+          )}
 
           <button
             type="button"

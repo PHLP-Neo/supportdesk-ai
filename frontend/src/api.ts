@@ -144,6 +144,9 @@ export const api = {
 
     startDemo: () => request<User>('/demo/start', 'POST'),
 
+    switchDemoRole: (role: 'customer' | 'agent') =>
+        request<User>(`/demo/role/${role}`, 'POST'),
+
     login: (email: string, password: string) =>
         request<User>('/auth/login', 'POST', { email, password }),
 
