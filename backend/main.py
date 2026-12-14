@@ -5,9 +5,10 @@ from backend.auth import router as auth_router
 from backend.config import settings
 from backend.tickets import router as tickets_router
 from backend.attachments import router as attachments_router
+from backend.demo_routes import router as demo_router
 
 app = FastAPI()
-
+app.include_router(demo_router)
 
 @app.middleware("http")
 async def check_request_origin(request: Request, call_next):

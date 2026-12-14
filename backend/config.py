@@ -28,5 +28,6 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    visitor_demo_enabled: bool = False
 
 settings = Settings()
