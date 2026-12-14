@@ -3,13 +3,24 @@ import hashlib
 import pytest
 
 from botocore.exceptions import ClientError
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-from backend.models import Attachment
+from backend.models import Attachment, Organisation, Ticket, User
 from io import BytesIO
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from time import monotonic, sleep
+from uuid import uuid4
+
+from fastapi import HTTPException, UploadFile
+from starlette.datastructures import Headers
+
+from backend.attachments import upload_attachment
+from backend.database import engine
 
 ORIGIN = "http://127.0.0.1:8000"
 
@@ -664,3 +675,170 @@ def test_unauthenticated_attachment_access(
 
     storage_client.get_object.assert_not_called()
     storage_client.put_object.assert_called_once()
+
+
+def test_concurrent_uploads_respect_quota(storage_client):
+    if engine.url.database != "supportdesk_test":
+        raise RuntimeError("Run with POSTGRES_DB=supportdesk_test")
+
+    with Session(engine) as session:
+        organisation = Organisation(name="Upload race test")
+        session.add(organisation)
+        session.flush()
+
+        user = User(
+            organisation_id=organisation.id,
+            email=f"upload-{uuid4().hex}@example.com",
+            password_hash="disabled",
+            role="customer",
+        )
+
+        session.add(user)
+        session.flush()
+
+        ticket = Ticket(
+            organisation_id=organisation.id,
+            created_by_id=user.id,
+            title="Concurrent attachment test",
+            description="Testing the attachment quota.",
+        )
+
+        session.add(ticket)
+        session.flush()
+
+        organisation_id = organisation.id
+        user_id = user.id
+        ticket_id = ticket.id
+
+        for index in range(2):
+            content = f"Existing {index}".encode()
+
+            session.add(
+                Attachment(
+                    organisation_id=organisation_id,
+                    ticket_id=ticket_id,
+                    uploaded_by_id=user_id,
+                    original_filename=f"existing{index}.txt",
+                    object_key=f"test/{uuid4()}",
+                    content_type="text/plain",
+                    size_bytes=len(content),
+                    sha256=hashlib.sha256(content).hexdigest(),
+                )
+            )
+
+        session.commit()
+
+    try:
+        first_upload_started = Event()
+        second_connection_ready = Event()
+        second_pid = []
+        blocking_observed = Event()
+
+        def send_upload(filename, second=False):
+            with Session(engine) as session:
+                session.execute(
+                    text("SET LOCAL statement_timeout = '15s'")
+                )
+
+                account = session.get(User, user_id)
+
+                if second:
+                    second_pid.append(
+                        session.scalar(text("SELECT pg_backend_pid()"))
+                    )
+                    second_connection_ready.set()
+
+                file = UploadFile(
+                    filename=filename,
+                    file=BytesIO(filename.encode()),
+                    headers=Headers(
+                        {"content-type": "text/plain"}
+                    ),
+                )
+
+                try:
+                    upload_attachment(
+                        ticket_id=ticket_id,
+                        file=file,
+                        user=account,
+                        db=session,
+                    )
+                    return 201
+
+                except HTTPException as exc:
+                    assert exc.detail == "Attachment limit reached"
+                    return exc.status_code
+
+                finally:
+                    file.file.close()
+
+        def delayed_upload(**kwargs):
+            first_upload_started.set()
+
+            assert second_connection_ready.wait(timeout=10)
+
+            deadline = monotonic() + 8
+
+            with engine.connect() as connection:
+                while monotonic() < deadline:
+                    blockers = connection.scalar(
+                        text("SELECT pg_blocking_pids(:pid)"),
+                        {"pid": second_pid[0]},
+                    )
+
+                    if blockers:
+                        blocking_observed.set()
+                        return {}
+
+                    sleep(0.05)
+
+            raise AssertionError(
+                "Second upload was not blocked by PostgreSQL"
+            )
+
+        storage_client.put_object.side_effect = delayed_upload
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(
+                send_upload,
+                "third.txt",
+            )
+
+            assert first_upload_started.wait(timeout=10)
+
+            second = executor.submit(
+                send_upload,
+                "fourth.txt",
+                True,
+            )
+
+            assert first.result(timeout=25) == 201
+            assert second.result(timeout=25) == 409
+
+        assert blocking_observed.is_set()
+
+        storage_client.put_object.assert_called_once()
+
+        with Session(engine) as session:
+            count = session.scalar(
+                select(func.count())
+                .select_from(Attachment)
+                .where(Attachment.ticket_id == ticket_id)
+            )
+
+            assert count == 3
+
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(Attachment).where(Attachment.ticket_id == ticket_id))
+
+            session.execute(delete(Ticket).where(Ticket.id == ticket_id))
+
+            session.execute(delete(User).where(User.id == user_id))
+
+            session.execute(
+                delete(Organisation).where(Organisation.id == organisation_id)
+            )
+
+            session.commit()
+
