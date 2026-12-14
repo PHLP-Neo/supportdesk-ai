@@ -2,8 +2,16 @@ from hashlib import sha256
 
 import pytest
 
-from backend.knowledge_ingest import MAX_DOCUMENT_BYTES, prepare_document
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from backend.models import KnowledgeChunk, KnowledgeDocument, KnowledgeDocumentRevision
+
+from backend.knowledge_ingest import (
+    MAX_DOCUMENT_BYTES,
+    prepare_document,
+    store_document,
+)
 
 def test_prepare_document_hashes_original_bytes():
     content = b"# Login\n\nReset your password.\n{* include.md *}\n"
@@ -41,3 +49,53 @@ def test_prepare_document_overlaps_chunks_without_repeating_the_tail():
 def test_prepare_document_rejects_invalid_input(content, message):
     with pytest.raises(ValueError, match=message):
         prepare_document(content)
+
+
+def test_store_document_skips_duplicates_and_preserves_revisions(
+    db_connection,
+    test_account,
+):
+    first_url = "https://docs.example.invalid/commit-a/login.md"
+    second_url = "https://docs.example.invalid/commit-b/login.md"
+    original = b"Reset your password from the login screen."
+    updated = b"Reset your password from your account settings."
+
+    identity = {
+        "organisation_id": test_account["organisation_id"],
+        "product_version": "v1",
+        "source_key": "login.md",
+        "title": "Login",
+    }
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db:
+        assert store_document(db, **identity, source_url=first_url, content=original)
+        assert not store_document(
+            db, **identity, source_url=first_url, content=original
+        )
+        assert store_document(db, **identity, source_url=second_url, content=updated)
+
+        document = db.scalars(
+            select(KnowledgeDocument).where(
+                KnowledgeDocument.organisation_id == identity["organisation_id"],
+                KnowledgeDocument.product_version == identity["product_version"],
+                KnowledgeDocument.source_key == identity["source_key"],
+            )
+        ).one()
+
+        rows = db.execute(
+            select(KnowledgeDocumentRevision.source_url, KnowledgeChunk.text)
+            .join(
+                KnowledgeChunk,
+                KnowledgeChunk.revision_id == KnowledgeDocumentRevision.id,
+            )
+            .where(KnowledgeDocumentRevision.document_id == document.id)
+            .order_by(KnowledgeDocumentRevision.id, KnowledgeChunk.ordinal)
+        ).all()
+
+        assert rows == [
+            (first_url, original.decode("utf-8")),
+            (second_url, updated.decode("utf-8")),
+        ]
