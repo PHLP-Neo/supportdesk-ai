@@ -1,9 +1,11 @@
 import logging
+import hashlib
 
 from datetime import datetime
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -13,7 +15,9 @@ from backend.attachment_validation import MAX_FILE_SIZE
 from backend.auth import CurrentUser, Db
 from backend.models import Attachment, Ticket
 from backend.storage import StorageSettings, create_storage_client
-from backend.tickets import visible_tickets
+from backend.tickets import get_visible_ticket, visible_tickets
+from urllib.parse import quote
+
 
 logger = logging.getLogger(__name__)
 
@@ -171,3 +175,108 @@ def upload_attachment(
     db.refresh(attachment)
 
     return attachment
+
+
+@router.get(
+    "/{ticket_id}/attachments",
+    response_model=list[AttachmentResponse],
+)
+def list_attachments(
+    ticket_id: int,
+    user: CurrentUser,
+    db: Db,
+):
+    ticket = get_visible_ticket(ticket_id, user, db)
+
+    statement = (
+        select(Attachment)
+        .where(
+            Attachment.organisation_id == user.organisation_id,
+            Attachment.ticket_id == ticket.id,
+        )
+        .order_by(
+            Attachment.created_at.asc(),
+            Attachment.id.asc(),
+        )
+    )
+
+    return db.scalars(statement).all()
+
+
+@router.get(
+    "/{ticket_id}/attachments/{attachment_id}/download",
+    response_class=Response,
+)
+def download_attachment(
+    ticket_id: int,
+    attachment_id: int,
+    user: CurrentUser,
+    db: Db,
+):
+    ticket = get_visible_ticket(ticket_id, user, db)
+
+    attachment = db.scalar(
+        select(Attachment).where(
+            Attachment.id == attachment_id,
+            Attachment.ticket_id == ticket.id,
+            Attachment.organisation_id == user.organisation_id,
+        )
+    )
+
+    if attachment is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Attachment not found",
+        )
+
+    settings = StorageSettings()
+    client = create_storage_client(settings)
+
+    try:
+        result = client.get_object(
+            Bucket=settings.storage_bucket,
+            Key=attachment.object_key,
+        )
+
+        with result["Body"] as stream:
+            content = stream.read(MAX_FILE_SIZE + 1)
+
+    except (ClientError, BotoCoreError) as exc:
+        logger.exception(
+            "Failed to retrieve attachment %s",
+            attachment.id,
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Attachment storage unavailable",
+        ) from exc
+
+    if len(content) != attachment.size_bytes:
+        raise HTTPException(
+            status_code=502,
+            detail="Attachment size mismatch",
+        )
+
+    if hashlib.sha256(content).hexdigest() != attachment.sha256:
+        logger.error(
+            "Checksum mismatch for attachment %s",
+            attachment.id,
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail="Attachment integrity check failed",
+        )
+
+    filename = quote(attachment.original_filename, safe="")
+
+    return Response(
+        content=content,
+        media_type=attachment.content_type,
+        headers={
+            "Content-Disposition": (f"attachment; filename*=UTF-8''{filename}"),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )

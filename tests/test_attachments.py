@@ -1,14 +1,15 @@
 import hashlib
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
+
 from botocore.exceptions import ClientError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
-
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from backend.models import Attachment
+from io import BytesIO
 
 ORIGIN = "http://127.0.0.1:8000"
 
@@ -405,3 +406,261 @@ def test_lost_commit_confirmation_preserves_data(
     )
 
     assert stored is not None
+
+
+@pytest.fixture
+def uploaded_attachment(
+    client,
+    attachment_url,
+    storage_client,
+):
+    response = upload_file(client, attachment_url)
+
+    assert response.status_code == 201
+
+    return response.json()
+
+
+def test_empty_attachment_list(
+    client,
+    attachment_url,
+):
+    response = client.get(attachment_url)
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_attachment_list_order(
+    client,
+    attachment_url,
+    storage_client,
+):
+    for index in range(3):
+        response = upload_file(
+            client,
+            attachment_url,
+            filename=f"file{index}.txt",
+            content=f"Content {index}".encode(),
+        )
+
+        assert response.status_code == 201
+
+    response = client.get(attachment_url)
+
+    assert response.status_code == 200
+
+    attachments = response.json()
+
+    assert len(attachments) == 3
+
+    assert [item["original_filename"] for item in attachments] == [
+        "file0.txt",
+        "file1.txt",
+        "file2.txt",
+    ]
+
+    for item in attachments:
+        assert "object_key" not in item
+
+
+@pytest.mark.parametrize(
+    "role",
+    ["owner", "agent", "admin"],
+)
+def test_authorised_attachment_access(
+    client,
+    ticket_accounts,
+    attachment_url,
+    uploaded_attachment,
+    storage_client,
+    role,
+):
+    sign_in(client, ticket_accounts[role])
+
+    response = client.get(attachment_url)
+
+    assert response.status_code == 200
+    assert response.json() == [uploaded_attachment]
+
+    storage_client.get_object.return_value = {
+        "Body": BytesIO(b"Hello World"),
+    }
+
+    attachment_id = uploaded_attachment["id"]
+
+    response = client.get(f"{attachment_url}/{attachment_id}/download")
+
+    assert response.status_code == 200
+    assert response.content == b"Hello World"
+
+    assert response.headers["content-type"].startswith("text/plain")
+
+    assert "example.txt" in response.headers["content-disposition"]
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "private, no-store"
+
+    uploaded_key = storage_client.put_object.call_args.kwargs["Key"]
+
+    storage_client.get_object.assert_called_once_with(
+        Bucket="test-attachments",
+        Key=uploaded_key,
+    )
+
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        "other_customer",
+        "foreign_customer",
+        "foreign_agent",
+        "foreign_admin",
+    ],
+)
+def test_unauthorised_attachment_access(
+    client,
+    ticket_accounts,
+    attachment_url,
+    uploaded_attachment,
+    storage_client,
+    role,
+):
+    sign_in(client, ticket_accounts[role])
+
+    response = client.get(attachment_url)
+
+    assert response.status_code == 404
+
+    attachment_id = uploaded_attachment["id"]
+
+    response = client.get(f"{attachment_url}/{attachment_id}/download")
+
+    assert response.status_code == 404
+
+    storage_client.get_object.assert_not_called()
+
+def test_missing_attachment(
+    client,
+    attachment_url,
+    storage_client,
+):
+    response = client.get(f"{attachment_url}/999999/download")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Attachment not found"
+
+    storage_client.get_object.assert_not_called()
+
+
+def test_attachment_from_another_ticket(
+    client,
+    uploaded_attachment,
+    storage_client,
+):
+    response = client.post(
+        "/api/v1/tickets",
+        headers={"Origin": ORIGIN},
+        json={
+            "title": "Another ticket",
+            "description": "Checking attachment isolation.",
+        },
+    )
+
+    assert response.status_code == 201
+
+    other_ticket_id = response.json()["id"]
+    attachment_id = uploaded_attachment["id"]
+
+    response = client.get(
+        f"/api/v1/tickets/{other_ticket_id}" f"/attachments/{attachment_id}/download"
+    )
+
+    assert response.status_code == 404
+
+    storage_client.get_object.assert_not_called()
+
+
+def test_missing_storage_object(
+    client,
+    attachment_url,
+    uploaded_attachment,
+    storage_client,
+):
+    storage_client.get_object.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "NoSuchKey",
+                "Message": "Object does not exist",
+            }
+        },
+        "GetObject",
+    )
+
+    attachment_id = uploaded_attachment["id"]
+
+    response = client.get(f"{attachment_url}/{attachment_id}/download")
+
+    assert response.status_code == 503
+
+    assert response.json()["detail"] == "Attachment storage unavailable"
+
+    storage_client.get_object.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "corrupted_content, expected_detail",
+    [
+        (
+            b"Short",
+            "Attachment size mismatch",
+        ),
+        (
+            b"Hello Earth",
+            "Attachment integrity check failed",
+        ),
+    ],
+)
+def test_corrupted_attachment(
+    client,
+    attachment_url,
+    uploaded_attachment,
+    storage_client,
+    corrupted_content,
+    expected_detail,
+):
+    storage_client.get_object.return_value = {
+        "Body": BytesIO(corrupted_content),
+    }
+
+    attachment_id = uploaded_attachment["id"]
+
+    response = client.get(f"{attachment_url}/{attachment_id}/download")
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == expected_detail
+
+
+def test_unauthenticated_attachment_access(
+    client,
+    attachment_url,
+    uploaded_attachment,
+    storage_client,
+):
+    client.cookies.clear()
+
+    response = client.get(attachment_url)
+
+    assert response.status_code == 401
+
+    attachment_id = uploaded_attachment["id"]
+
+    response = client.get(f"{attachment_url}/{attachment_id}/download")
+
+    assert response.status_code == 401
+
+    response = upload_file(client, attachment_url)
+
+    assert response.status_code == 401
+
+    storage_client.get_object.assert_not_called()
+    storage_client.put_object.assert_called_once()
