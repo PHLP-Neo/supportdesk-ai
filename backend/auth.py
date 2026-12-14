@@ -71,6 +71,50 @@ def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def create_login_session(
+    db: Session,
+    response: Response,
+    user: User,
+    previous_token: str | None,
+    *,
+    deadline: datetime | None = None,
+) -> None:
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(seconds=settings.session_lifetime_seconds)
+
+    if deadline is not None:
+        expires_at = min(expires_at, deadline)
+
+    if expires_at <= now:
+        raise HTTPException(status_code=401, detail="Sandbox has expired")
+
+    if previous_token is not None:
+        db.execute(
+            delete(LoginSession).where(
+                LoginSession.token_hash == hash_token(previous_token)
+            )
+        )
+
+    new_token = secrets.token_urlsafe(32)
+    db.add(
+        LoginSession(
+            token_hash=hash_token(new_token),
+            user_id=user.id,
+            expires_at=expires_at,
+        )
+    )
+
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=new_token,
+        max_age=int((expires_at - now).total_seconds()),
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+        path="/",
+    )
+
+
 @router.post("/login", response_model=UserResponse)
 def login(
     credentials: LoginRequest,
@@ -95,33 +139,13 @@ def login(
             detail="Invalid email or password",
         )
 
-    # Replace this browser's previous session after successful login.
-    if token is not None:
-        db.execute(
-            delete(LoginSession).where(LoginSession.token_hash == hash_token(token))
-        )
-
-    new_token = secrets.token_urlsafe(32)
-
-    db.add(
-        LoginSession(
-            token_hash=hash_token(new_token),
-            user_id=user.id,
-            expires_at=datetime.now(UTC)
-            + timedelta(seconds=settings.session_lifetime_seconds),
+    deadline = db.scalar(
+        select(Organisation.demo_expires_at).where(
+            Organisation.id == user.organisation_id
         )
     )
+    create_login_session(db, response, user, token, deadline=deadline)
     db.commit()
-
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=new_token,
-        max_age=settings.session_lifetime_seconds,
-        httponly=True,
-        secure=settings.session_cookie_secure,
-        samesite="lax",
-        path="/",
-    )
 
     return user
 

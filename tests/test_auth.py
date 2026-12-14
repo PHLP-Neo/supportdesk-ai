@@ -113,8 +113,15 @@ def test_sandbox_expiry_invalidates_existing_session(
         organisation.demo_expires_at = datetime.now(UTC) + timedelta(minutes=5)
         session.commit()
 
-    assert login(client, test_account).status_code == 200
+    response = login(client, test_account)
+    assert response.status_code == 200
     assert client.get(f"{AUTH_URL}/me").status_code == 200
+
+    cookie_parts = response.headers["set-cookie"].lower().split("; ")
+    max_age = next(part for part in cookie_parts if part.startswith("max-age="))
+    assert 0 < int(max_age.split("=")[1]) <= 300
+    token = client.cookies.get(COOKIE_NAME)
+    assert token is not None
 
     with Session(
         bind=db_connection,
@@ -125,6 +132,9 @@ def test_sandbox_expiry_invalidates_existing_session(
             test_account["organisation_id"],
         )
         assert organisation is not None
+        stored_session = session.get(LoginSession, hash_token(token))
+        assert stored_session is not None
+        assert stored_session.expires_at == organisation.demo_expires_at
         organisation.demo_expires_at = datetime.now(UTC) - timedelta(seconds=1)
         session.commit()
 
