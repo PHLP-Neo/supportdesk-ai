@@ -227,3 +227,71 @@ test('supports multiple uploads and enforces quota', async ({ page }) => {
 
     await expect(input).toHaveCount(0)
 })
+
+test('retries remaining files after a partial upload failure', async ({
+    page,
+}) => {
+    const { details } = await createTicketAndOpenDetails(page)
+
+    const files = [1, 2, 3].map((number) => ({
+        name: `retry-${number}.txt`,
+        mimeType: 'text/plain',
+        buffer: Buffer.from(`Retry test content ${number}`),
+    }))
+
+    let uploadAttempts = 0
+
+    await page.route('**/api/v1/tickets/*/attachments', async (route) => {
+        if (route.request().method() !== 'POST') {
+            await route.continue()
+            return
+        }
+
+        uploadAttempts++
+
+        if (uploadAttempts === 2) {
+            await route.fulfill({
+                status: 503,
+                contentType: 'application/json',
+                json: {
+                    detail: 'Attachment storage unavailable',
+                },
+            })
+            return
+        }
+
+        await route.continue()
+    })
+
+    await details.getByLabel('Select files').setInputFiles(files)
+
+    await details.getByRole('button', {
+        name: 'Upload files',
+    }).click()
+
+    await expect(details.getByRole('alert')).toContainText(
+        'Attachment storage unavailable',
+    )
+
+    await expect(
+        details.getByText(/1 of 3 attachments used/),
+    ).toBeVisible()
+
+    await expect(
+        details.getByText('retry-1.txt', { exact: true }),
+    ).toBeVisible()
+
+    await details.getByRole('button', {
+        name: 'Retry remaining files',
+    }).click()
+
+    await expect(
+        details.getByText(/3 of 3 attachments used/),
+    ).toBeVisible()
+
+    await expect(
+        details.getByRole('link', { name: 'Download' }),
+    ).toHaveCount(3)
+
+    expect(uploadAttempts).toBe(4)
+})

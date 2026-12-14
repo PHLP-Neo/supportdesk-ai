@@ -28,7 +28,7 @@ export default function UploadAttachments({
     const [uploading, setUploading] = useState(false)
     const [error, setError] = useState('')
     const [progress, setProgress] = useState('')
-
+    const [retrying, setRetrying] = useState(false)
     const remaining = Math.max(
         0,
         MAX_ATTACHMENTS - attachmentCount,
@@ -80,6 +80,9 @@ export default function UploadAttachments({
             }
 
             setProgress(`${uploaded} file(s) uploaded successfully.`)
+            setFiles([])
+            setRetrying(false)
+            form.reset()
         } catch (requestError: unknown) {
             if (
                 requestError instanceof ApiError
@@ -93,19 +96,38 @@ export default function UploadAttachments({
                 ? requestError.message
                 : 'Unable to upload attachment.'
 
-            setError(
-                `${uploaded} file(s) uploaded. ${message}`,
-            )
+            const canRetry =
+                requestError instanceof ApiError
+                && requestError.status === 503
+                && message === 'Attachment storage unavailable'
 
+            if (canRetry) {
+                const pendingFiles = files.slice(uploaded)
+
+                setFiles(pendingFiles)
+                setRetrying(true)
+
+                setError(
+                    `${uploaded} file(s) uploaded. ${message}. `
+                    + `${pendingFiles.length} file(s) remaining.`,
+                )
+            } else {
+                setFiles([])
+                setRetrying(false)
+
+                setError(
+                    `${uploaded} file(s) uploaded. ${message}`,
+                )
+            }
+
+            form.reset()
             setProgress('')
         } finally {
             setUploading(false)
-            setFiles([])
-            form.reset()
             onUploaded()
         }
     }
-
+    
     return (
         <form onSubmit={handleSubmit} className="mb-4">
             <p className="small text-body-secondary">
@@ -148,15 +170,39 @@ export default function UploadAttachments({
                             )
                             setError('')
                             setProgress('')
+                            setRetrying(false)
                         }}
                     />
+
+                    {retrying && (
+                        <div className="mb-3">
+                            <p className="small mb-1">
+                                Pending uploads
+                            </p>
+
+                            <ul className="small text-body-secondary">
+                                {files.map((file, index) => (
+                                    <li
+                                        key={`${file.name}-${index}`}
+                                        className="text-break"
+                                    >
+                                        {file.name}
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
 
                     <button
                         type="submit"
                         className="btn btn-light"
                         disabled={uploading || files.length === 0}
                     >
-                        {uploading ? 'Uploading…' : 'Upload files'}
+                        {uploading
+                            ? 'Uploading…'
+                            : retrying
+                                ? 'Retry remaining files'
+                                : 'Upload files'}
                     </button>
                 </>
             ) : (
