@@ -10,7 +10,7 @@ from backend import reply_draft as draft_module
 from backend.knowledge_search import KnowledgeHit
 from backend.reply_draft import InvalidDraftResponse, draft_reply
 
-from http.client import IncompleteRead
+from http.client import IncompleteRead, RemoteDisconnected
 
 HIT = KnowledgeHit(
     publication_id=1,
@@ -162,9 +162,14 @@ def test_adapter_rejects_malformed_provider_response(
         draft_module.generate_draft_text("Synthetic test prompt")
 
 
-def test_adapter_translates_network_failure(configured_draft_provider, monkeypatch):
+@pytest.mark.parametrize("failure", [URLError, RemoteDisconnected])
+def test_adapter_translates_network_failure(
+    configured_draft_provider,
+    monkeypatch,
+    failure,
+):
     def unavailable(request, timeout):
-        raise URLError("simulated outage")
+        raise failure("simulated outage")
 
     monkeypatch.setattr(draft_module, "urlopen", unavailable)
 
