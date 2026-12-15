@@ -245,3 +245,72 @@ test('staff can review and override a category suggestion before saving', async 
     await openTicket(page, title)
     await expect(category).toHaveValue('question')
 })
+
+test('staff can edit a cited reply draft without posting it', async ({ page }) => {
+    const title = `E2E reply draft ${crypto.randomUUID()}`
+    const draftText = 'Raise HTTPException with status code 404.'
+    const editedText = 'Raise HTTPException when the item does not exist.'
+    const sourceUrl = 'https://docs.example.invalid/handling-errors'
+
+    await signIn(page, 'customer1.a@example.com')
+    await page.getByLabel('Title').fill(title)
+    await page.getByLabel('Description').fill('How do I return a 404 in FastAPI?')
+    await page.getByRole('button', { name: 'Create ticket' }).click()
+    const created = page.getByText(/Ticket #\d+ created\./)
+    await expect(created).toBeVisible()
+    const ticketId = (await created.innerText()).match(/#(\d+)/)?.[1]
+    expect(ticketId).toBeDefined()
+
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+    await signIn(page, 'agent.a@example.com')
+
+    await page.route(`**/api/v1/tickets/${ticketId}/reply-draft`, async (route) => {
+        expect(route.request().method()).toBe('POST')
+        expect(route.request().postDataJSON()).toEqual({
+            query: 'HTTPException',
+            product_version: 'fastapi-0124309',
+            limit: 3,
+        })
+        await route.fulfill({
+            json: {
+                status: 'draft',
+                text: draftText,
+                citations: [{
+                    publication_id: 1,
+                    revision_id: 2,
+                    chunk_id: 3,
+                    title: 'Handling errors',
+                    source_url: sourceUrl,
+                    ordinal: 0,
+                    passage: 'Raise HTTPException to return an HTTP error.',
+                    score: 0.1,
+                }],
+            },
+        })
+    })
+
+    await openTicket(page, title)
+    const emptyConversation = page.getByText('No replies on this page.', { exact: true })
+    await expect(emptyConversation).toBeVisible()
+
+    await page.getByLabel('Product version').fill('fastapi-0124309')
+    await page.getByLabel('Search phrase').fill('HTTPException')
+    await page.getByRole('button', { name: 'Draft reply' }).click()
+
+    const draft = page.getByRole('region', { name: 'Reply draft' })
+    const editor = draft.getByRole('textbox', { name: 'Editable reply draft' })
+    await expect(editor).toHaveValue(draftText)
+    await expect(draft.getByRole('link', { name: 'Handling errors' }))
+        .toHaveAttribute('href', sourceUrl)
+    await expect(draft.getByText('Raise HTTPException to return an HTTP error.'))
+        .toBeVisible()
+
+    await editor.fill(editedText)
+    await expect(editor).toHaveValue(editedText)
+    await expect(page.getByRole('textbox', { name: 'Public reply' })).toHaveValue('')
+
+    await page.reload()
+    await openTicket(page, title)
+    await expect(emptyConversation).toBeVisible()
+})

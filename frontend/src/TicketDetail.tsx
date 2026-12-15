@@ -138,7 +138,7 @@ export default function TicketDetail({
 
                     {(role === 'agent' || role === 'admin') && (
                         <TicketKnowledgeSearch
-                            key={ticket.id}
+                            key={`knowledge-${ticket.id}`}
                             ticketId={ticket.id}
                             onSessionExpired={onSessionExpired}
                         />
