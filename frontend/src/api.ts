@@ -24,6 +24,12 @@ export type KnowledgeHit = {
     score: number
 }
 
+export type ReplyDraft = {
+    status: 'draft' | 'insufficient_evidence'
+    text: string | null
+    citations: KnowledgeHit[]
+}
+
 export type TicketCategory =
     | 'bug'
     | 'feature'
@@ -201,6 +207,13 @@ export const api = {
             product_version: productVersion,
             limit: 3,
                 }),
+
+    draftTicketReply: (ticketId: number, query: string, productVersion: string) =>
+        request<ReplyDraft>(`/tickets/${ticketId}/reply-draft`, 'POST', {
+            query,
+            product_version: productVersion,
+            limit: 3,
+                    }),
 
     updateTicket: (ticketId: number, update: TicketUpdate) =>
         request<Ticket>(

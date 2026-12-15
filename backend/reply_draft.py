@@ -1,15 +1,13 @@
 import json
+import httpx
+
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
-from http.client import IncompleteRead
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 from backend.knowledge_search import KnowledgeHit
-
-from urllib.error import URLError
-from urllib.request import Request, urlopen
 
 from backend.config import settings
 
@@ -98,28 +96,22 @@ def generate_draft_text(prompt: str) -> str:
     if api_key is None or not model:
         raise DraftProviderUnavailable("Draft model provider is not configured")
 
-    request = Request(
-        "https://api.openai.com/v1/responses",
-        data=json.dumps(
-            {
+    try:
+        response = httpx.post(
+            "https://api.openai.com/v1/responses",
+            json={
                 "model": model,
                 "input": prompt,
                 "text": {"format": {"type": "json_object"}},
                 "max_output_tokens": 500,
                 "store": False,
-            }
-        ).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key.get_secret_value()}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-
-    try:
-        with urlopen(request, timeout=20) as response:
-            payload = json.load(response)
-    except (URLError, TimeoutError, IncompleteRead, ConnectionError) as exc:
+            },
+            headers={"Authorization": f"Bearer {api_key.get_secret_value()}"},
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except httpx.HTTPError as exc:
         raise DraftProviderUnavailable("Draft model request failed") from exc
     except (ValueError, UnicodeError) as exc:
         raise InvalidDraftResponse("Provider returned invalid JSON") from exc

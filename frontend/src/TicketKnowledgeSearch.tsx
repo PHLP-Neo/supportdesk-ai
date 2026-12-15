@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from './api'
-import type { KnowledgeHit } from './api'
+import type { KnowledgeHit, ReplyDraft } from './api'
 
 type Props = {
     ticketId: number
@@ -14,10 +14,13 @@ export default function TicketKnowledgeSearch({ ticketId, onSessionExpired }: Pr
     const [hits, setHits] = useState<KnowledgeHit[] | null>(null)
     const [searching, setSearching] = useState(false)
     const [error, setError] = useState('')
+    const [generating, setGenerating] = useState(false)
+    const [draft, setDraft] = useState<ReplyDraft | null>(null)
+    const [draftText, setDraftText] = useState('')
 
     async function handleSearch(event: FormEvent<HTMLFormElement>) {
         event.preventDefault()
-        if (searching || !query.trim() || !productVersion.trim()) return
+        if (generating || searching || !query.trim() || !productVersion.trim()) return
 
         setSearching(true)
         setError('')
@@ -41,11 +44,37 @@ export default function TicketKnowledgeSearch({ ticketId, onSessionExpired }: Pr
         }
     }
 
+    async function handleDraft() {
+        if (searching || generating || !query.trim() || !productVersion.trim()) return
+
+        setGenerating(true)
+        setError('')
+
+        try {
+            const result = await api.draftTicketReply(
+                ticketId, query.trim(), productVersion.trim(),
+            )
+            setDraft(result)
+            setDraftText(result.text ?? '')
+        } catch (requestError: unknown) {
+            if (requestError instanceof ApiError && requestError.status === 401) {
+                onSessionExpired()
+                return
+            }
+
+            setError(requestError instanceof Error
+                ? requestError.message
+                : 'Unable to draft a reply.')
+        } finally {
+            setGenerating(false)
+        }
+    }
+
     return (
         <section className="border-top pt-4 mt-4" aria-label="Knowledge search">
             <h4 className="h6 mb-3">Knowledge search</h4>
             <form onSubmit={handleSearch}>
-                <fieldset disabled={searching}>
+                <fieldset disabled={searching || generating}>
                     <label className="form-label d-block">
                         Product version
                         <input
@@ -69,10 +98,59 @@ export default function TicketKnowledgeSearch({ ticketId, onSessionExpired }: Pr
                     <button className="btn btn-outline-light btn-sm" type="submit">
                         {searching ? 'Searching…' : 'Search knowledge'}
                     </button>
+                    <button
+                        className="btn btn-outline-light btn-sm ms-2"
+                        type="button"
+                        disabled={!query.trim() || !productVersion.trim()}
+                        onClick={handleDraft}
+                    >
+                        {generating ? 'Drafting…' : 'Draft reply'}
+                    </button>
                 </fieldset>
             </form>
 
             {error && <p className="alert alert-danger mt-3" role="alert">{error}</p>}
+
+            {draft?.status === 'insufficient_evidence' && (
+                <p className="text-body-secondary mt-3" role="status">
+                    There isn’t enough published evidence to draft a reply.
+                </p>
+            )}
+
+            {draft?.status === 'draft' && (
+                <section className="mt-4" aria-label="Reply draft">
+                    <label className="form-label d-block">
+                        Editable reply draft
+                        <textarea
+                            className="form-control"
+                            rows={5}
+                            maxLength={4000}
+                            value={draftText}
+                            onChange={(event) => setDraftText(event.target.value)}
+                        />
+                    </label>
+                    <p className="small text-body-secondary">
+                        Review the cited passages, then copy your edited text
+                        into Public reply when you’re ready to post.
+                    </p>
+
+                    <h5 className="h6">Cited passages</h5>
+                    <ol className="ps-3">
+                        {draft.citations.map((hit) => (
+                            <li className="mb-3" key={hit.chunk_id}>
+                                {/^https?:\/\//i.test(hit.source_url) ? (
+                                    <a href={hit.source_url} target="_blank" rel="noreferrer">
+                                        {hit.title}
+                                    </a>
+                                ) : (
+                                    <strong>{hit.title}</strong>
+                                )}
+                                <p className="mt-1 mb-0">{hit.passage}</p>
+                            </li>
+                        ))}
+                    </ol>
+                </section>
+            )}
 
             {hits?.length === 0 && (
                 <p className="text-body-secondary mt-3" role="status">

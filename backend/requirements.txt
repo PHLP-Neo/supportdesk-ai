@@ -5,3 +5,4 @@ psycopg[binary]==3.3.9
 pydantic-settings==2.16.4
 pwdlib[argon2]==0.4.2
 boto3==1.44.23
+httpx==0.29.0

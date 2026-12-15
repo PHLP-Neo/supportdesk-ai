@@ -1,16 +1,12 @@
 import pytest
-import json
-
-from io import BytesIO
-from urllib.error import URLError
+import httpx
+import pytest
 
 from pydantic import SecretStr
 
 from backend import reply_draft as draft_module
 from backend.knowledge_search import KnowledgeHit
 from backend.reply_draft import InvalidDraftResponse, draft_reply
-
-from http.client import IncompleteRead, RemoteDisconnected
 
 HIT = KnowledgeHit(
     publication_id=1,
@@ -106,87 +102,89 @@ def test_adapter_sends_bounded_request_and_reads_output(
 ):
     model_text = '{"status":"draft","draft":"Raise HTTPException.","source_ids":[3]}'
 
-    def fake_urlopen(request, timeout):
-        assert request.full_url == "https://api.openai.com/v1/responses"
-        assert request.get_method() == "POST"
-        assert request.get_header("Authorization") == "Bearer test-key"
+    def fake_post(url, *, json, headers, timeout):
+        assert url == "https://api.openai.com/v1/responses"
+        assert headers["Authorization"] == "Bearer test-key"
         assert timeout == 20
-
-        body = json.loads(request.data)
-        assert body == {
+        assert json == {
             "model": "test-model",
             "input": "Synthetic test prompt",
             "text": {"format": {"type": "json_object"}},
             "max_output_tokens": 500,
             "store": False,
         }
-
-        return BytesIO(
-            json.dumps(
-                {
-                    "status": "completed",
-                    "output": [
-                        {
-                            "type": "message",
-                            "content": [{"type": "output_text", "text": model_text}],
-                        }
-                    ],
-                }
-            ).encode("utf-8")
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": model_text}],
+                    }
+                ],
+            },
         )
 
-    monkeypatch.setattr(draft_module, "urlopen", fake_urlopen)
+    monkeypatch.setattr(draft_module.httpx, "post", fake_post)
 
     assert draft_module.generate_draft_text("Synthetic test prompt") == model_text
 
 
 @pytest.mark.parametrize(
     "body",
-    [
-        b"not JSON",
-        b'{"status":"completed","output":null}',
-    ],
+    [b"not JSON", b'{"status":"completed","output":null}'],
 )
 def test_adapter_rejects_malformed_provider_response(
     configured_draft_provider,
     monkeypatch,
     body,
 ):
-    monkeypatch.setattr(
-        draft_module,
-        "urlopen",
-        lambda request, timeout: BytesIO(body),
-    )
+    def fake_post(url, **kwargs):
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            content=body,
+        )
+
+    monkeypatch.setattr(draft_module.httpx, "post", fake_post)
 
     with pytest.raises(InvalidDraftResponse):
         draft_module.generate_draft_text("Synthetic test prompt")
 
 
-@pytest.mark.parametrize("failure", [URLError, RemoteDisconnected])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("Connection failed"),
+        httpx.ReadTimeout("Timed out while reading"),
+        httpx.RemoteProtocolError("Server disconnected without a response"),
+        httpx.RemoteProtocolError("Response body ended early"),
+    ],
+)
 def test_adapter_translates_network_failure(
     configured_draft_provider,
     monkeypatch,
     failure,
 ):
-    def unavailable(request, timeout):
-        raise failure("simulated outage")
+    def unavailable(url, **kwargs):
+        raise failure
 
-    monkeypatch.setattr(draft_module, "urlopen", unavailable)
+    monkeypatch.setattr(draft_module.httpx, "post", unavailable)
 
     with pytest.raises(draft_module.DraftProviderUnavailable):
         draft_module.generate_draft_text("Synthetic test prompt")
 
 
-def test_adapter_handles_truncated_response(configured_draft_provider, monkeypatch):
-    class TruncatedResponse(BytesIO):
-        def read(self, *args, **kwargs):
-            raise IncompleteRead(b"partial", 1110)
+def test_adapter_translates_provider_http_error(
+    configured_draft_provider,
+    monkeypatch,
+):
+    def unavailable(url, **kwargs):
+        return httpx.Response(503, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(
-        draft_module,
-        "urlopen",
-        lambda request, timeout: TruncatedResponse(),
-    )
+    monkeypatch.setattr(draft_module.httpx, "post", unavailable)
 
     with pytest.raises(draft_module.DraftProviderUnavailable):
         draft_module.generate_draft_text("Synthetic test prompt")
