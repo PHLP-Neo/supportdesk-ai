@@ -2,6 +2,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
+from http.client import IncompleteRead
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
@@ -118,7 +119,7 @@ def generate_draft_text(prompt: str) -> str:
     try:
         with urlopen(request, timeout=20) as response:
             payload = json.load(response)
-    except (URLError, TimeoutError) as exc:
+    except (URLError, TimeoutError, IncompleteRead) as exc:
         raise DraftProviderUnavailable("Draft model request failed") from exc
     except (ValueError, UnicodeError) as exc:
         raise InvalidDraftResponse("Provider returned invalid JSON") from exc

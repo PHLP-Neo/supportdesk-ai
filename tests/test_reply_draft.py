@@ -10,6 +10,8 @@ from backend import reply_draft as draft_module
 from backend.knowledge_search import KnowledgeHit
 from backend.reply_draft import InvalidDraftResponse, draft_reply
 
+from http.client import IncompleteRead
+
 HIT = KnowledgeHit(
     publication_id=1,
     revision_id=2,
@@ -165,6 +167,21 @@ def test_adapter_translates_network_failure(configured_draft_provider, monkeypat
         raise URLError("simulated outage")
 
     monkeypatch.setattr(draft_module, "urlopen", unavailable)
+
+    with pytest.raises(draft_module.DraftProviderUnavailable):
+        draft_module.generate_draft_text("Synthetic test prompt")
+
+
+def test_adapter_handles_truncated_response(configured_draft_provider, monkeypatch):
+    class TruncatedResponse(BytesIO):
+        def read(self, *args, **kwargs):
+            raise IncompleteRead(b"partial", 1110)
+
+    monkeypatch.setattr(
+        draft_module,
+        "urlopen",
+        lambda request, timeout: TruncatedResponse(),
+    )
 
     with pytest.raises(draft_module.DraftProviderUnavailable):
         draft_module.generate_draft_text("Synthetic test prompt")
