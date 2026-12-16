@@ -394,51 +394,104 @@ def test_expired_invitation_cannot_be_accepted(
     assert response.json() == {"detail": "Invalid or expired invitation"}
 
 
-def test_registration_creates_workspace_and_admin(
-    client,
-    db_connection,
-    monkeypatch,
-):
-    from sqlalchemy import func, select
+def test_direct_signup_is_unavailable(client, monkeypatch):
+    monkeypatch.setattr(settings, "registration_enabled", True)
+    response = client.post(
+        f"{AUTH_URL}/register",
+        headers={"Origin": ORIGIN},
+        json={
+            "organisation_name": "Direct signup",
+            "email": "direct@example.com",
+            "password": "direct-test-password",
+        },
+    )
+    assert response.status_code == 404
 
-    url = f"{AUTH_URL}/register"
-    headers = {"Origin": ORIGIN}
-    payload = {
-        "organisation_name": "Registration test workspace",
-        "email": "New.Admin@example.com",
-        "password": "registration-test-password",
-    }
 
-    monkeypatch.setattr(settings, "registration_enabled", False)
-    assert client.post(url, headers=headers, json=payload).status_code == 404
+@pytest.mark.parametrize("expired", [False, True])
+def test_registration_activation(client, db_connection, monkeypatch, expired):
+    import secrets
+
+    from backend.models import PendingRegistration
 
     monkeypatch.setattr(settings, "registration_enabled", True)
-    created = client.post(url, headers=headers, json=payload)
-    assert created.status_code == 201
-    account = created.json()
-    assert account["role"] == "admin"
-    assert account["email"] == "new.admin@example.com"
-    assert client.post(url, headers=headers, json=payload).status_code == 409
+    token = secrets.token_urlsafe(32)
+    email = "activation-admin@example.com"
+    password = "activation-test-password"
+    expiry = timedelta(minutes=-5 if expired else 30)
 
     with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
-        assert (
-            db.get(Organisation, account["organisation_id"]).name
-            == payload["organisation_name"]
+        db.add(
+            PendingRegistration(
+                email=email,
+                organisation_name="Activation test workspace",
+                token_hash=hash_token(token),
+                expires_at=datetime.now(UTC) + expiry,
+            )
         )
-        count = db.scalar(
-            select(func.count())
-            .select_from(Organisation)
-            .where(Organisation.name == payload["organisation_name"])
-        )
-        assert count == 1
+        db.commit()
 
-    assert (
-        login(
-            client,
-            {
-                "email": account["email"],
-                "password": payload["password"],
-            },
-        ).status_code
-        == 200
+    credentials = {"email": email, "password": password}
+    assert login(client, credentials).status_code == 401
+
+    url = f"{AUTH_URL}/register/activate"
+    headers = {"Origin": ORIGIN}
+    payload = {"token": token, "password": password}
+    response = client.post(url, headers=headers, json=payload)
+
+    if expired:
+        assert response.status_code == 400
+        assert login(client, credentials).status_code == 401
+    else:
+        assert response.status_code == 201
+        assert response.json()["email"] == email
+        assert response.json()["role"] == "admin"
+        assert client.post(url, headers=headers, json=payload).status_code == 400
+        assert login(client, credentials).status_code == 200
+
+
+def test_registration_request_sends_one_activation_link(
+    client, test_account, monkeypatch, db_connection,
+):
+    from backend import auth
+    from sqlalchemy import select
+    from backend.models import PendingRegistration
+
+    sent = []
+    monkeypatch.setattr(settings, "registration_enabled", True)
+    monkeypatch.setattr(
+        auth,
+        "send_registration_activation",
+        lambda email, token: sent.append((email, token)),
     )
+
+    url = f"{AUTH_URL}/register/request"
+    headers = {"Origin": ORIGIN}
+    payload = {"organisation_name": "Email test", "email": "Activation@example.com"}
+    requests = (payload, payload, {**payload, "email": test_account["email"]})
+    for index, request in enumerate(requests):
+        response = client.post(url, headers=headers, json=request)
+        assert response.status_code == 202
+        assert response.json() == {"status": "check_email"}
+
+        if index == 0:
+            with Session(
+                bind=db_connection, join_transaction_mode="create_savepoint"
+            ) as db:
+                pending = db.scalars(select(PendingRegistration)).one()
+                pending.created_at = datetime.now(UTC) - timedelta(minutes=5)
+                db.commit()
+
+    ((email, token),) = sent
+    assert email == "activation@example.com"
+
+    password = "activation-request-test-password"
+    assert login(client, {"email": email, "password": password}).status_code == 401
+
+    activated = client.post(
+        f"{AUTH_URL}/register/activate",
+        headers=headers,
+        json={"token": token, "password": password},
+    )
+    assert activated.status_code == 201
+    assert activated.json()["role"] == "admin"

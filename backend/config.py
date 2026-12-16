@@ -37,4 +37,11 @@ class Settings(BaseSettings):
     knowledge_embedding_model_dir: Path | None = None
     knowledge_embedding_timeout_seconds: float = Field(default=2.0, gt=0, le=10)
 
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_sender: str | None = None
+    registration_site_url: str | None = None
+
 settings = Settings()

@@ -1,9 +1,10 @@
 import hashlib
 import secrets
+import logging
+
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
-
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, BackgroundTasks
 from pydantic import BaseModel, ConfigDict, Field, SecretStr,  EmailStr, StringConstraints
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
@@ -11,8 +12,9 @@ from sqlalchemy.dialects.postgresql import insert
 
 from backend.config import settings
 from backend.database import get_db
-from backend.models import LoginSession, Organisation, User
+from backend.models import LoginSession, Organisation, User, PendingRegistration
 from backend.security import hash_password, verify_password
+from backend.registration_mail import send_registration_activation
 
 router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
 
@@ -26,16 +28,6 @@ DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: SecretStr = Field(min_length=1, max_length=1024)
-
-
-class RegisterRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    organisation_name: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
-    ]
-    email: EmailStr
-    password: SecretStr = Field(min_length=12, max_length=1024)
 
 
 class UserResponse(BaseModel):
@@ -131,12 +123,8 @@ def registration_status() -> dict[str, bool]:
     return {"enabled": settings.registration_enabled}
 
 
-@router.post("/register", response_model=UserResponse, status_code=201)
-def register(request: RegisterRequest, db: Db):
-    if not settings.registration_enabled:
-        raise HTTPException(status_code=404, detail="Registration unavailable")
-
-    organisation = Organisation(name=request.organisation_name)
+def create_workspace_account(db: Db, organisation_name: str, email: str, password: str):
+    organisation = Organisation(name=organisation_name)
     db.add(organisation)
     db.flush()
 
@@ -144,8 +132,8 @@ def register(request: RegisterRequest, db: Db):
         insert(User)
         .values(
             organisation_id=organisation.id,
-            email=request.email.lower(),
-            password_hash=hash_password(request.password.get_secret_value()),
+            email=email,
+            password_hash=hash_password(password),
             role="admin",
         )
         .on_conflict_do_nothing(index_elements=[User.email])
@@ -154,8 +142,97 @@ def register(request: RegisterRequest, db: Db):
     if user is None:
         db.rollback()
         raise HTTPException(status_code=409, detail="Account already exists")
+    return UserResponse.model_validate(user)
 
-    result = UserResponse.model_validate(user)
+
+class RegistrationEmailRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    organisation_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    email: EmailStr
+
+
+def deliver_activation(email: str, token: str) -> None:
+    try:
+        send_registration_activation(email, token)
+    except Exception as error:
+        logging.getLogger(__name__).warning(
+            "Registration email delivery failed (%s)", type(error).__name__
+        )
+
+
+@router.post("/register/request", status_code=202)
+def request_registration(
+    request: RegistrationEmailRequest,
+    background: BackgroundTasks,
+    db: Db,
+):
+    if not settings.registration_enabled:
+        raise HTTPException(status_code=404, detail="Registration unavailable")
+
+    email = request.email.lower()
+    result = {"status": "check_email"}
+    if db.scalar(select(User.id).where(User.email == email)) is not None:
+        return result
+
+    now = datetime.now(UTC)
+    token = secrets.token_urlsafe(32)
+    values = {
+        "email": email,
+        "organisation_name": request.organisation_name,
+        "token_hash": hash_token(token),
+        "created_at": now,
+        "expires_at": now + timedelta(minutes=30),
+    }
+    statement = insert(PendingRegistration).values(**values)
+    pending_id = db.scalar(
+        statement.on_conflict_do_update(
+            index_elements=[PendingRegistration.email],
+            set_=values,
+            where=PendingRegistration.expires_at <= now,
+        ).returning(PendingRegistration.id)
+    )
+    db.commit()
+
+    if pending_id is not None:
+        background.add_task(deliver_activation, email, token)
+    return result
+
+
+class ActivateRegistrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: SecretStr = Field(min_length=43, max_length=43)
+    password: SecretStr = Field(min_length=12, max_length=1024)
+
+
+@router.post("/register/activate", response_model=UserResponse, status_code=201)
+def activate_registration(request: ActivateRegistrationRequest, db: Db):
+    if not settings.registration_enabled:
+        raise HTTPException(status_code=404, detail="Registration unavailable")
+
+    pending = db.scalar(
+        select(PendingRegistration)
+        .where(
+            PendingRegistration.token_hash
+            == hash_token(request.token.get_secret_value())
+        )
+        .with_for_update()
+    )
+    if pending is None or pending.expires_at <= datetime.now(UTC):
+        raise HTTPException(
+            status_code=400, detail="Invalid or expired activation link"
+        )
+
+    result = create_workspace_account(
+        db,
+        pending.organisation_name,
+        pending.email,
+        request.password.get_secret_value(),
+    )
+    db.delete(pending)
     db.commit()
     return result
 
