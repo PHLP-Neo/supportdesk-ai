@@ -4,9 +4,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr,  EmailStr, StringConstraints
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert
 
 from backend.config import settings
 from backend.database import get_db
@@ -25,6 +26,16 @@ DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: SecretStr = Field(min_length=1, max_length=1024)
+
+
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    organisation_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    email: EmailStr
+    password: SecretStr = Field(min_length=12, max_length=1024)
 
 
 class UserResponse(BaseModel):
@@ -113,6 +124,35 @@ def create_login_session(
         samesite="lax",
         path="/",
     )
+
+
+@router.post("/register", response_model=UserResponse, status_code=201)
+def register(request: RegisterRequest, db: Db):
+    if not settings.registration_enabled:
+        raise HTTPException(status_code=404, detail="Registration unavailable")
+
+    organisation = Organisation(name=request.organisation_name)
+    db.add(organisation)
+    db.flush()
+
+    user = db.scalar(
+        insert(User)
+        .values(
+            organisation_id=organisation.id,
+            email=request.email.lower(),
+            password_hash=hash_password(request.password.get_secret_value()),
+            role="admin",
+        )
+        .on_conflict_do_nothing(index_elements=[User.email])
+        .returning(User)
+    )
+    if user is None:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Account already exists")
+
+    result = UserResponse.model_validate(user)
+    db.commit()
+    return result
 
 
 @router.post("/login", response_model=UserResponse)

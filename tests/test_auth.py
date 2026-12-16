@@ -392,3 +392,53 @@ def test_expired_invitation_cannot_be_accepted(
     )
     assert response.status_code == 400
     assert response.json() == {"detail": "Invalid or expired invitation"}
+
+
+def test_registration_creates_workspace_and_admin(
+    client,
+    db_connection,
+    monkeypatch,
+):
+    from sqlalchemy import func, select
+
+    url = f"{AUTH_URL}/register"
+    headers = {"Origin": ORIGIN}
+    payload = {
+        "organisation_name": "Registration test workspace",
+        "email": "New.Admin@example.com",
+        "password": "registration-test-password",
+    }
+
+    monkeypatch.setattr(settings, "registration_enabled", False)
+    assert client.post(url, headers=headers, json=payload).status_code == 404
+
+    monkeypatch.setattr(settings, "registration_enabled", True)
+    created = client.post(url, headers=headers, json=payload)
+    assert created.status_code == 201
+    account = created.json()
+    assert account["role"] == "admin"
+    assert account["email"] == "new.admin@example.com"
+    assert client.post(url, headers=headers, json=payload).status_code == 409
+
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        assert (
+            db.get(Organisation, account["organisation_id"]).name
+            == payload["organisation_name"]
+        )
+        count = db.scalar(
+            select(func.count())
+            .select_from(Organisation)
+            .where(Organisation.name == payload["organisation_name"])
+        )
+        assert count == 1
+
+    assert (
+        login(
+            client,
+            {
+                "email": account["email"],
+                "password": payload["password"],
+            },
+        ).status_code
+        == 200
+    )
