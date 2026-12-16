@@ -3,6 +3,7 @@ import { api, ApiError } from './api'
 import type { User } from './api'
 import './App.css'
 import Tickets from './Tickets'
+import Onboarding from './Onboarding'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error
@@ -169,6 +170,7 @@ export default function App() {
           />
         </section>
       ) : (
+        <>
           <form
             className="app-panel login-panel"
             onSubmit={(event) => {
@@ -224,6 +226,12 @@ export default function App() {
             </button>
           )}
         </form>
+          <Onboarding onAccountCreated={(accountEmail) => {
+            setEmail(accountEmail)
+            setPassword('')
+            setError('')
+          }} />
+        </>
       )}
     </main>
   )

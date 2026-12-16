@@ -126,6 +126,11 @@ def create_login_session(
     )
 
 
+@router.get("/registration-status")
+def registration_status() -> dict[str, bool]:
+    return {"enabled": settings.registration_enabled}
+
+
 @router.post("/register", response_model=UserResponse, status_code=201)
 def register(request: RegisterRequest, db: Db):
     if not settings.registration_enabled:

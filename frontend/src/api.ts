@@ -169,6 +169,19 @@ export const api = {
     switchDemoRole: (role: 'customer' | 'agent') =>
         request<User>(`/demo/role/${role}`, 'POST'),
 
+    registrationStatus: () =>
+        request<{ enabled: boolean }>('/auth/registration-status'),
+
+    register: (organisationName: string, email: string, password: string) =>
+        request<User>('/auth/register', 'POST', {
+            organisation_name: organisationName,
+            email,
+            password,
+        }),
+
+    acceptInvitation: (token: string, password: string) =>
+        request<User>('/auth/invitations/accept', 'POST', { token, password }),
+
     login: (email: string, password: string) =>
         request<User>('/auth/login', 'POST', { email, password }),
 
