@@ -73,6 +73,45 @@ class User(Base):
     )
 
 
+class OrganisationInvitation(Base):
+    __tablename__ = "organisation_invitations"
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organisation_id", "created_by_id"],
+            ["users.organisation_id", "users.id"],
+            name="fk_organisation_invitations_creator",
+        ),
+        CheckConstraint(
+            "role IN ('customer', 'agent', 'admin')",
+            name="ck_organisation_invitations_role",
+        ),
+        CheckConstraint(
+            "email = lower(trim(email))",
+            name="ck_organisation_invitations_email",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id"),
+        index=True,
+    )
+    created_by_id: Mapped[int] = mapped_column()
+    email: Mapped[str] = mapped_column(String(320))
+    role: Mapped[str] = mapped_column(String(20))
+    token_hash: Mapped[str] = mapped_column(CHAR(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+
 class Ticket(Base):
     __tablename__ = "tickets"
 

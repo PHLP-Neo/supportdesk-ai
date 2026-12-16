@@ -171,3 +171,83 @@ def test_overlapping_updates_allow_only_one_winner(monkeypatch):
                 )
             )
             session.commit()
+
+
+def test_overlapping_invitation_acceptance_creates_one_account(monkeypatch):
+    import secrets
+    from datetime import UTC, datetime, timedelta
+
+    from backend.auth import hash_token
+    from backend.models import OrganisationInvitation
+
+    assert engine.url.database == "supportdesk_test"
+    monkeypatch.setattr(settings, "allowed_origins", [ORIGIN])
+
+    token = secrets.token_urlsafe(32)
+    suffix = uuid4().hex
+    email = f"invitee-{suffix}@example.com"
+
+    with Session(engine) as db, db.begin():
+        organisation = Organisation(name=f"Invitation race {suffix}")
+        db.add(organisation)
+        db.flush()
+        organisation_id = organisation.id
+
+        admin = User(
+            organisation_id=organisation_id,
+            email=f"inviter-{suffix}@example.com",
+            password_hash=hash_password("inviter-test-password"),
+            role="admin",
+        )
+        db.add(admin)
+        db.flush()
+        db.add(
+            OrganisationInvitation(
+                organisation_id=organisation_id,
+                created_by_id=admin.id,
+                email=email,
+                role="customer",
+                token_hash=hash_token(token),
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+            )
+        )
+
+    barrier = Barrier(2, timeout=15)
+
+    def independent_db():
+        with Session(engine) as db:
+            db.execute(text("SET LOCAL statement_timeout = '10s'"))
+            barrier.wait()
+            yield db
+
+    def redeem():
+        with TestClient(app, base_url=ORIGIN) as client:
+            return client.post(
+                "/api/v1/auth/invitations/accept",
+                headers={"Origin": ORIGIN},
+                json={"token": token, "password": "concurrent-invite-password"},
+            ).status_code
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, independent_db)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(redeem)
+            second = executor.submit(redeem)
+            assert sorted([first.result(timeout=30), second.result(timeout=30)]) == [
+                201,
+                400,
+            ]
+
+        with Session(engine) as db:
+            user = db.scalars(select(User).where(User.email == email)).one()
+            assert user.organisation_id == organisation_id
+            assert user.role == "customer"
+    finally:
+        with Session(engine) as db, db.begin():
+            db.execute(
+                delete(OrganisationInvitation).where(
+                    OrganisationInvitation.organisation_id == organisation_id,
+                )
+            )
+            db.execute(delete(User).where(User.organisation_id == organisation_id))
+            db.execute(delete(Organisation).where(Organisation.id == organisation_id))

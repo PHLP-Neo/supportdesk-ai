@@ -290,3 +290,105 @@ def test_demo_visitor_cannot_select_admin(client, monkeypatch):
 
     assert response.status_code == 422
     assert client.get(f"{AUTH_URL}/me").json() == started.json()
+
+
+def test_admin_can_issue_an_invitation(client, ticket_accounts, db_connection):
+    from sqlalchemy import select
+
+    from backend.models import OrganisationInvitation
+
+    url = f"{AUTH_URL}/invitations"
+    headers = {"Origin": ORIGIN}
+    payload = {"email": "New.Teammate@example.com"}
+
+    assert client.post(url, headers=headers, json=payload).status_code == 401
+    assert login(client, ticket_accounts["agent"]).status_code == 200
+    assert client.post(url, headers=headers, json=payload).status_code == 403
+
+    admin = ticket_accounts["admin"]
+    assert login(client, admin).status_code == 200
+    foreign_scope = {
+        **payload,
+        "organisation_id": ticket_accounts["foreign_admin"]["organisation_id"],
+    }
+    assert client.post(url, headers=headers, json=foreign_scope).status_code == 422
+
+    response = client.post(url, headers=headers, json=payload)
+    assert response.status_code == 201
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["email"] == "new.teammate@example.com"
+    assert body["role"] == "customer"
+
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        row = db.execute(select(OrganisationInvitation)).scalar_one()
+        assert row.organisation_id == admin["organisation_id"]
+        assert row.created_by_id == admin["id"]
+        assert row.token_hash == hash_token(body["token"])
+        assert row.accepted_at is None
+
+
+def test_invitation_can_be_accepted_only_once(client, ticket_accounts):
+    url = f"{AUTH_URL}/invitations"
+    headers = {"Origin": ORIGIN}
+    admin = ticket_accounts["admin"]
+
+    assert login(client, admin).status_code == 200
+    issued = client.post(
+        url,
+        headers=headers,
+        json={"email": "invited-agent@example.com", "role": "agent"},
+    )
+    assert issued.status_code == 201
+    assert client.post(f"{AUTH_URL}/logout", headers=headers).status_code == 204
+
+    password = "invited-agent-test-password"
+    payload = {"token": issued.json()["token"], "password": password}
+    accepted = client.post(f"{url}/accept", headers=headers, json=payload)
+    assert accepted.status_code == 201
+    assert accepted.json()["organisation_id"] == admin["organisation_id"]
+    assert accepted.json()["email"] == "invited-agent@example.com"
+    assert accepted.json()["role"] == "agent"
+
+    reused = client.post(f"{url}/accept", headers=headers, json=payload)
+    assert reused.status_code == 400
+
+    assert (
+        login(
+            client,
+            {
+                "email": "invited-agent@example.com",
+                "password": password,
+            },
+        ).status_code
+        == 200
+    )
+
+
+def test_expired_invitation_cannot_be_accepted(
+    client,
+    ticket_accounts,
+    db_connection,
+):
+    from sqlalchemy import select
+
+    from backend.models import OrganisationInvitation
+
+    url = f"{AUTH_URL}/invitations"
+    headers = {"Origin": ORIGIN}
+    assert login(client, ticket_accounts["admin"]).status_code == 200
+    issued = client.post(url, headers=headers, json={"email": "expired@example.com"})
+    assert issued.status_code == 201
+
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        row = db.execute(select(OrganisationInvitation)).scalar_one()
+        row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        db.commit()
+
+    response = client.post(
+        f"{url}/accept",
+        headers=headers,
+        json={"token": issued.json()["token"], "password": "expired-test-password"},
+    )
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Invalid or expired invitation"}
