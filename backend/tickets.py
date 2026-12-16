@@ -538,6 +538,7 @@ def suggest_ticket_reply(
         product_version=request.product_version,
         query=request.query,
         limit=min(request.limit, 5),
+        include_neighbours=True,
     )
 
     try:

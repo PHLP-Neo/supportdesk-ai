@@ -91,3 +91,33 @@ The v0.1.0 checks included 129 backend tests and four Chromium browser tests. Gi
 ## AI experiments
 
 A TF-IDF and logistic regression classifier reached 81.3% accuracy and 0.580 macro-F1 on a 1,990-example development split of four GitHub issue categories. It identified only 13.3% of questions, so overall accuracy obscures a limitation relevant to ticket routing. The [experiments](experiments/) remain separate from the live workflow.
+
+### Local semantic knowledge search
+
+The staff search and reply-draft routes use keyword search by default. To try offline
+semantic search locally, install the optional dependencies and prepare the current
+publication using the same local FastEmbed model directory the API will use.
+
+```powershell
+python -m pip install -r backend/requirements-semantic.txt
+$env:POSTGRES_DB = "supportdesk"
+$env:KNOWLEDGE_EMBEDDING_MODEL_DIR = "C:/path/to/local/bge-small-en-v1.5-model"
+$env:KNOWLEDGE_INDEX_DIR = "data/models/knowledge-index"
+python -m backend.build_knowledge_index --organisation-id 1 --product-version fastapi-0124309 --model-dir "$env:KNOWLEDGE_EMBEDDING_MODEL_DIR" --output-dir "$env:KNOWLEDGE_INDEX_DIR"
+```
+
+Use the ID and product version of the publication you intend to serve. Restart a
+local API process with both paths set. For local Vite on port 5173, the following
+launch matches the existing development proxy on port 8001.
+
+```powershell
+$env:ALLOWED_ORIGINS = '["http://127.0.0.1:5173","http://localhost:5173"]'
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8001 --workers 1
+```
+
+The model directory must contain the compatible FastEmbed ONNX export and tokenizer
+files. Regenerate the index after publishing a new snapshot. Indexes are bound to
+the model and exact published chunks in their organisation and version. Each API
+process has one embedding slot and a two-second default deadline. Missing or stale
+indexes, an occupied slot, and a failed or timed-out inference fall back to keyword
+search. Inference that outlives the deadline retains its slot until it finishes.

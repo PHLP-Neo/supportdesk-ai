@@ -32,5 +32,8 @@ class Settings(BaseSettings):
     classifier_model_path: Path | None = None
     openai_api_key: SecretStr | None = None
     draft_model: str | None = None
+    knowledge_index_dir: Path | None = None
+    knowledge_embedding_model_dir: Path | None = None
+    knowledge_embedding_timeout_seconds: float = Field(default=2.0, gt=0, le=10)
 
 settings = Settings()

@@ -70,3 +70,101 @@ def test_search_only_reads_the_current_publication_in_scope(
             )
             == []
         )
+
+
+def test_search_falls_back_when_semantic_ranking_is_unavailable(
+    db_connection, ticket_accounts, monkeypatch, tmp_path,
+):
+    from backend import knowledge_search as search_module
+    from backend.config import settings
+
+    scope = {
+        "organisation_id": ticket_accounts["owner"]["organisation_id"],
+        "product_version": "v1",
+    }
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        store_document(
+            db,
+            **scope,
+            source_key="login.md",
+            title="Login",
+            source_url="https://docs.example.invalid/login.md",
+            content=b"Reset your password from the login screen.",
+        )
+        publication = publish_knowledge(db, **scope)
+        (tmp_path / f"publication-{publication.id}.npz").touch()
+        monkeypatch.setattr(settings, "knowledge_index_dir", tmp_path)
+        monkeypatch.setattr(settings, "knowledge_embedding_model_dir", tmp_path)
+
+        calls = []
+
+        def rank(*args):
+            calls.append(args)
+            return [(0, 0.9)]
+
+        monkeypatch.setattr(search_module, "rank_with_deadline", rank)
+        hits = search_knowledge(db, **scope, query="How do I recover my account?")
+        assert len(hits) == 1
+        assert hits[0].publication_id == publication.id
+        assert hits[0].score == 0.9
+
+        wrong_scope = {**scope, "product_version": "wrong-version"}
+        assert search_knowledge(db, **wrong_scope, query="password") == []
+        foreign_scope = {**scope, "organisation_id": ticket_accounts["foreign_agent"]["organisation_id"]}
+        assert search_knowledge(db, **foreign_scope, query="password") == []
+        assert len(calls) == 1
+
+        monkeypatch.setattr(search_module, "rank_with_deadline", lambda *args: None)
+        hits = search_knowledge(db, **scope, query="password")
+        assert len(hits) == 1
+        assert hits[0].publication_id == publication.id
+        assert hits[0].score != 0.9
+
+
+def test_semantic_draft_appends_neighbours_without_reordering_search(
+    db_connection, ticket_accounts, monkeypatch, tmp_path,
+):
+    from backend import knowledge_search as search_module
+    from backend.config import settings
+
+    scope = {
+        "organisation_id": ticket_accounts["owner"]["organisation_id"],
+        "product_version": "v1",
+    }
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        for key, word_count in (("long", 700), ("short", 10)):
+            store_document(
+                db,
+                **scope,
+                source_key=f"{key}.md",
+                title=key,
+                source_url=f"https://docs.example.invalid/{key}.md",
+                content=b" ".join(f"term-{i}".encode() for i in range(word_count)),
+            )
+        publication = publish_knowledge(db, **scope)
+        (tmp_path / f"publication-{publication.id}.npz").touch()
+        monkeypatch.setattr(settings, "knowledge_index_dir", tmp_path)
+        monkeypatch.setattr(settings, "knowledge_embedding_model_dir", tmp_path)
+        monkeypatch.setattr(
+            search_module,
+            "rank_with_deadline",
+            lambda *args: [(1, 0.9), (4, 0.8), (5, 0.7)],
+        )
+
+        query = {**scope, "query": "term", "limit": 3}
+        ranked = search_knowledge(db, **query)
+        expanded = search_knowledge(db, **query, include_neighbours=True)
+        assert expanded[:3] == ranked
+        assert [(hit.title, hit.ordinal) for hit in expanded] == [
+            ("long", 1), ("long", 4), ("short", 0), ("long", 0), ("long", 2),
+        ]
+        assert all(hit.publication_id == publication.id for hit in expanded)
+
+        monkeypatch.setattr(
+            search_module,
+            "rank_with_deadline",
+            lambda *args: [(0, 0.9), (1, 0.8), (5, 0.7)],
+        )
+        at_boundary = search_knowledge(db, **query, include_neighbours=True)
+        assert len(at_boundary) == 3
+        assert len({hit.chunk_id for hit in at_boundary}) == 3
