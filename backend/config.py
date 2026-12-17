@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     postgres_user: str = "supportdesk"
     postgres_db: str = "supportdesk"
 
+    celery_broker_url: str = "redis://127.0.0.1:6380/0"
+
     session_lifetime_seconds: int = Field(default=28800, gt=0)
     session_cookie_secure: bool = False
 

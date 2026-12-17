@@ -2,7 +2,9 @@ import pytest
 from sqlalchemy import event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from kombu.exceptions import OperationalError
 
+from backend import job_dispatcher
 from backend.models import Ticket, TicketAuditEvent, BackgroundJob
 
 ORIGIN = "http://127.0.0.1:8000"
@@ -552,4 +554,65 @@ def test_failed_job_insert_rolls_back_resolution(
                 select(BackgroundJob.id).where(BackgroundJob.ticket_id == ticket_id)
             )
             is None
+        )
+
+
+def test_dispatch_retries_after_broker_failure(
+    client,
+    editable_ticket,
+    db_connection,
+    monkeypatch,
+):
+    ticket = editable_ticket
+    url = f"/api/v1/tickets/{ticket['id']}"
+    for status in ("in_progress", "resolved"):
+        response = client.patch(
+            url,
+            headers={"Origin": ORIGIN},
+            json={"version": ticket["version"], "status": status},
+        )
+        assert response.status_code == 200
+        ticket = response.json()
+
+    published = []
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db:
+
+        def publish(task, *, args, queue, retry):
+            assert not db.in_transaction()
+            published.append((task, args, queue, retry))
+            if len(published) == 1:
+                raise OperationalError("Redis unavailable")
+
+        monkeypatch.setattr(job_dispatcher.celery_app, "send_task", publish)
+
+        with pytest.raises(OperationalError, match="Redis unavailable"):
+            job_dispatcher.dispatch_one(db)
+
+        assert job_dispatcher.dispatch_one(db) is None
+
+        with db.begin():
+            job = db.scalars(
+                select(BackgroundJob).where(BackgroundJob.ticket_id == ticket["id"])
+            ).one()
+            assert job.state == "queued"
+            assert job.attempts == 0
+            assert job.dispatch_after > job.created_at
+            job_id = job.id
+            job.dispatch_after = job.created_at
+
+        assert job_dispatcher.dispatch_one(db) == job_id
+        assert (
+            published
+            == [
+                (
+                    "supportdesk.deliver_ticket_resolved",
+                    [job_id],
+                    "supportdesk.webhooks",
+                    False,
+                ),
+            ]
+            * 2
         )

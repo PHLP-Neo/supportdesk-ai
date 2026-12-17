@@ -38,6 +38,16 @@ services:
       - "127.0.0.1:8333:8333"
     volumes:
       - storage_data:/data
+  redis:
+    image: redis:7.4-alpine
+    profiles: ["jobs"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
   api:
     build: .
     image: supportdesk-ai:dev
