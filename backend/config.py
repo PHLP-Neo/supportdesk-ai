@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, AnyHttpUrl
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     postgres_db: str = "supportdesk"
 
     celery_broker_url: str = "redis://127.0.0.1:6380/0"
+
+    resolution_webhook_url: AnyHttpUrl | None = None
+    resolution_webhook_secret: SecretStr | None = None
 
     session_lifetime_seconds: int = Field(default=28800, gt=0)
     session_cookie_secure: bool = False

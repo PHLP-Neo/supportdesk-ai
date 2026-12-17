@@ -3,13 +3,12 @@ from datetime import timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.job_queue import celery_app
+from backend.job_queue import RESOLUTION_TASK, celery_app
 from backend.models import BackgroundJob
 from backend.database import engine
 from backend.job_worker import recover_expired_leases
 
 DISPATCH_INTERVAL = timedelta(seconds=60)
-RESOLUTION_TASK = "supportdesk.deliver_ticket_resolved"
 
 
 def dispatch_one(db: Session) -> int | None:
