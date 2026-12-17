@@ -1,12 +1,13 @@
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import func, update
+from sqlalchemy import func, update, case
 from sqlalchemy.orm import Session
 
 from backend.models import BackgroundJob
 
 JOB_LEASE = timedelta(minutes=2)
+MAX_ATTEMPTS = 3
 
 
 def claim_resolution_job(db: Session, job_id: int) -> str | None:
@@ -18,6 +19,7 @@ def claim_resolution_job(db: Session, job_id: int) -> str | None:
                 BackgroundJob.id == job_id,
                 BackgroundJob.kind == "ticket.resolved",
                 BackgroundJob.state == "queued",
+                BackgroundJob.attempts < MAX_ATTEMPTS,
             )
             .values(
                 state="running",
@@ -27,3 +29,48 @@ def claim_resolution_job(db: Session, job_id: int) -> str | None:
             )
             .returning(BackgroundJob.lease_token)
         )
+
+
+def recover_expired_leases(db: Session) -> int:
+    with db.begin():
+        result = db.execute(
+            update(BackgroundJob)
+            .where(
+                BackgroundJob.kind == "ticket.resolved",
+                BackgroundJob.state == "running",
+                BackgroundJob.lease_expires_at <= func.now(),
+            )
+            .values(
+                state=case(
+                    (BackgroundJob.attempts >= MAX_ATTEMPTS, "failed"),
+                    else_="queued",
+                ),
+                error_code="lease_expired",
+                dispatch_after=func.now(),
+                lease_token=None,
+                lease_expires_at=None,
+            )
+        )
+        return result.rowcount
+
+
+def complete_resolution_job(db: Session, job_id: int, token: str) -> bool:
+    with db.begin():
+        completed_id = db.scalar(
+            update(BackgroundJob)
+            .where(
+                BackgroundJob.id == job_id,
+                BackgroundJob.kind == "ticket.resolved",
+                BackgroundJob.state == "running",
+                BackgroundJob.lease_token == token,
+                BackgroundJob.lease_expires_at > func.now(),
+            )
+            .values(
+                state="succeeded",
+                error_code=None,
+                lease_token=None,
+                lease_expires_at=None,
+            )
+            .returning(BackgroundJob.id)
+        )
+        return completed_id is not None

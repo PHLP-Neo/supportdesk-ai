@@ -6,7 +6,11 @@ from kombu.exceptions import OperationalError
 
 from backend import job_dispatcher
 from backend.models import Ticket, TicketAuditEvent, BackgroundJob
-from backend.job_worker import claim_resolution_job
+from backend.job_worker import (
+    claim_resolution_job,
+    complete_resolution_job,
+    recover_expired_leases,
+)
 
 ORIGIN = "http://127.0.0.1:8000"
 
@@ -647,3 +651,66 @@ def test_resolution_job_can_only_be_claimed_once(editable_ticket, db_connection)
             assert job.attempts == 1
             assert job.lease_token == token
             assert job.lease_expires_at > job.created_at
+            job.lease_expires_at = job.created_at
+
+        assert complete_resolution_job(db, job_id, token) is False
+        assert recover_expired_leases(db) == 1
+
+        new_token = claim_resolution_job(db, job_id)
+        assert new_token is not None
+        assert new_token != token
+        assert complete_resolution_job(db, job_id, token) is False
+        assert complete_resolution_job(db, job_id, new_token) is True
+
+        with db.begin():
+            job = db.get(BackgroundJob, job_id)
+            assert job.state == "succeeded"
+            assert job.attempts == 2
+            assert job.lease_token is None
+            assert job.lease_expires_at is None
+
+
+def test_dispatch_batch_does_not_publish_exhausted_job(
+    editable_ticket,
+    db_connection,
+    monkeypatch,
+):
+    def unexpected_publish(*args, **kwargs):
+        pytest.fail("A job that exhausted its attempts was published")
+
+    monkeypatch.setattr(
+        job_dispatcher.celery_app,
+        "send_task",
+        unexpected_publish,
+    )
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db:
+        with db.begin():
+            ticket = db.get(Ticket, editable_ticket["id"])
+            job = BackgroundJob(
+                organisation_id=ticket.organisation_id,
+                ticket_id=ticket.id,
+                ticket_version=ticket.version,
+                kind="ticket.resolved",
+                payload={"status": "resolved"},
+                state="running",
+                attempts=3,
+                lease_token="expired-worker",
+            )
+            db.add(job)
+            db.flush()
+            job.lease_expires_at = job.created_at
+            job_id = job.id
+
+        assert job_dispatcher.dispatch_batch(db) == (1, 0)
+
+        with db.begin():
+            job = db.get(BackgroundJob, job_id)
+            assert job.state == "failed"
+            assert job.attempts == 3
+            assert job.error_code == "lease_expired"
+            assert job.lease_token is None
+            assert job.lease_expires_at is None

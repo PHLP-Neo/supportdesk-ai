@@ -5,6 +5,8 @@ from sqlalchemy.orm import Session
 
 from backend.job_queue import celery_app
 from backend.models import BackgroundJob
+from backend.database import engine
+from backend.job_worker import recover_expired_leases
 
 DISPATCH_INTERVAL = timedelta(seconds=60)
 RESOLUTION_TASK = "supportdesk.deliver_ticket_resolved"
@@ -36,3 +38,17 @@ def dispatch_one(db: Session) -> int | None:
         retry=False,
     )
     return job_id
+
+
+def dispatch_batch(db: Session, limit: int = 100) -> tuple[int, int]:
+    recovered = recover_expired_leases(db)
+    published = 0
+    while published < limit and dispatch_one(db) is not None:
+        published += 1
+    return recovered, published
+
+
+if __name__ == "__main__":
+    with Session(engine) as db:
+        recovered, published = dispatch_batch(db)
+    print(f"Expired leases recovered: {recovered}; jobs published: {published}")
