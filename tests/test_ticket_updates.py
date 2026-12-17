@@ -6,6 +6,7 @@ from kombu.exceptions import OperationalError
 
 from backend import job_dispatcher
 from backend.models import Ticket, TicketAuditEvent, BackgroundJob
+from backend.job_worker import claim_resolution_job
 
 ORIGIN = "http://127.0.0.1:8000"
 
@@ -616,3 +617,33 @@ def test_dispatch_retries_after_broker_failure(
             ]
             * 2
         )
+
+
+def test_resolution_job_can_only_be_claimed_once(editable_ticket, db_connection):
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db:
+        with db.begin():
+            ticket = db.get(Ticket, editable_ticket["id"])
+            job = BackgroundJob(
+                organisation_id=ticket.organisation_id,
+                ticket_id=ticket.id,
+                ticket_version=ticket.version,
+                kind="ticket.resolved",
+                payload={"status": "resolved"},
+            )
+            db.add(job)
+            db.flush()
+            job_id = job.id
+
+        token = claim_resolution_job(db, job_id)
+        assert token is not None
+        assert claim_resolution_job(db, job_id) is None
+
+        with db.begin():
+            job = db.get(BackgroundJob, job_id)
+            assert job.state == "running"
+            assert job.attempts == 1
+            assert job.lease_token == token
+            assert job.lease_expires_at > job.created_at

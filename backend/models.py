@@ -372,6 +372,8 @@ class BackgroundJob(Base):
         DateTime(timezone=True),
         server_default=func.now(),
     )
+    lease_token: Mapped[str | None] = mapped_column(String(36))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
