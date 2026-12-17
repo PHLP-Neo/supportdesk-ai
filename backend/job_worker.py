@@ -1,7 +1,8 @@
 from datetime import timedelta
 from uuid import uuid4
+from random import uniform
 
-from sqlalchemy import func, update, case
+from sqlalchemy import func, update, case, select
 from sqlalchemy.orm import Session
 
 from backend.models import BackgroundJob
@@ -20,6 +21,7 @@ def claim_resolution_job(db: Session, job_id: int) -> str | None:
                 BackgroundJob.kind == "ticket.resolved",
                 BackgroundJob.state == "queued",
                 BackgroundJob.attempts < MAX_ATTEMPTS,
+                BackgroundJob.available_at <= func.now(),
             )
             .values(
                 state="running",
@@ -74,3 +76,42 @@ def complete_resolution_job(db: Session, job_id: int, token: str) -> bool:
             .returning(BackgroundJob.id)
         )
         return completed_id is not None
+
+
+def fail_resolution_job(
+    db: Session,
+    job_id: int,
+    token: str,
+    error_code: str,
+    *,
+    retryable: bool,
+) -> bool:
+    with db.begin():
+        job = db.scalar(
+            select(BackgroundJob)
+            .where(
+                BackgroundJob.id == job_id,
+                BackgroundJob.kind == "ticket.resolved",
+                BackgroundJob.state == "running",
+                BackgroundJob.lease_token == token,
+                BackgroundJob.lease_expires_at > func.now(),
+            )
+            .with_for_update()
+        )
+        if job is None:
+            return False
+
+        job.error_code = error_code
+        job.lease_token = None
+        job.lease_expires_at = None
+
+        if retryable and job.attempts < MAX_ATTEMPTS:
+            delay = 10 * 2 ** (job.attempts - 1) + uniform(0, 2)
+            now = db.scalar(select(func.now()))
+            job.state = "queued"
+            job.available_at = now + timedelta(seconds=delay)
+            job.dispatch_after = job.available_at
+        else:
+            job.state = "failed"
+
+        return True

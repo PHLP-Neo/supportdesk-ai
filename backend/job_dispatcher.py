@@ -19,6 +19,7 @@ def dispatch_one(db: Session) -> int | None:
                 BackgroundJob.kind == "ticket.resolved",
                 BackgroundJob.state == "queued",
                 BackgroundJob.dispatch_after <= func.now(),
+                BackgroundJob.available_at <= func.now(),
             )
             .order_by(BackgroundJob.dispatch_after, BackgroundJob.id)
             .limit(1)

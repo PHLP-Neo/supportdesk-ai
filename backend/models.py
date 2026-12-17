@@ -368,6 +368,10 @@ class BackgroundJob(Base):
     state: Mapped[str] = mapped_column(String(16), server_default="queued")
     attempts: Mapped[int] = mapped_column(server_default="0")
     error_code: Mapped[str | None] = mapped_column(String(64))
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
     dispatch_after: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

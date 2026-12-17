@@ -1,10 +1,15 @@
 import pytest
-from sqlalchemy import event, select
+import httpx
+
+from pydantic import SecretStr
+
+from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
 from kombu.exceptions import OperationalError
 
-from backend import job_dispatcher
+from backend import job_dispatcher, job_tasks
 from backend.models import Ticket, TicketAuditEvent, BackgroundJob
 from backend.job_worker import (
     claim_resolution_job,
@@ -714,3 +719,83 @@ def test_dispatch_batch_does_not_publish_exhausted_job(
             assert job.error_code == "lease_expired"
             assert job.lease_token is None
             assert job.lease_expires_at is None
+
+
+@pytest.mark.parametrize(
+    "outcome,previous_attempts,state,error_code,delay",
+    [
+        ("timeout", 0, "queued", "webhook_timeout", (10, 12)),
+        (503, 0, "queued", "webhook_http_503", (10, 12)),
+        (503, 1, "queued", "webhook_http_503", (20, 22)),
+        (503, 2, "failed", "webhook_http_503", None),
+        (400, 0, "failed", "webhook_http_400", None),
+    ],
+)
+def test_webhook_failure_policy(
+    editable_ticket,
+    db_connection,
+    monkeypatch,
+    outcome,
+    previous_attempts,
+    state,
+    error_code,
+    delay,
+):
+    def make_session():
+        return Session(
+            bind=db_connection,
+            join_transaction_mode="create_savepoint",
+        )
+
+    def deliver(url, **kwargs):
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("test timeout")
+        return httpx.Response(outcome, request=httpx.Request("POST", url))
+
+    def unexpected_publish(*args, **kwargs):
+        pytest.fail("An unavailable or failed job was published")
+
+    monkeypatch.setattr(job_tasks, "Session", lambda _engine: make_session())
+    monkeypatch.setattr(
+        job_tasks.settings, "resolution_webhook_url", "http://127.0.0.1:8090/"
+    )
+    monkeypatch.setattr(
+        job_tasks.settings, "resolution_webhook_secret", SecretStr("test-only")
+    )
+    monkeypatch.setattr(job_tasks.httpx, "post", deliver)
+    monkeypatch.setattr(job_dispatcher.celery_app, "send_task", unexpected_publish)
+
+    with make_session() as db, db.begin():
+        ticket = db.get(Ticket, editable_ticket["id"])
+        job = BackgroundJob(
+            organisation_id=ticket.organisation_id,
+            ticket_id=ticket.id,
+            ticket_version=ticket.version,
+            kind="ticket.resolved",
+            payload={"status": "resolved"},
+            attempts=previous_attempts,
+        )
+        db.add(job)
+        db.flush()
+        job_id = job.id
+
+    job_tasks.deliver_ticket_resolved.run(job_id)
+
+    with make_session() as db:
+        with db.begin():
+            job = db.get(BackgroundJob, job_id)
+            assert job.state == state
+            assert job.error_code == error_code
+            assert job.attempts == previous_attempts + 1
+            assert job.lease_token is None
+            assert job.lease_expires_at is None
+
+            if delay is not None:
+                now = db.scalar(select(func.now()))
+                seconds = (job.available_at - now).total_seconds()
+                assert delay[0] <= seconds <= delay[1]
+                assert job.dispatch_after == job.available_at
+                job.dispatch_after = now
+
+        assert job_dispatcher.dispatch_one(db) is None
+        assert claim_resolution_job(db, job_id) is None

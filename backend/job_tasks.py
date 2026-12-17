@@ -7,7 +7,11 @@ from sqlalchemy.orm import Session
 from backend.config import settings
 from backend.database import engine
 from backend.job_queue import RESOLUTION_TASK, celery_app
-from backend.job_worker import claim_resolution_job, complete_resolution_job
+from backend.job_worker import (
+    claim_resolution_job,
+    complete_resolution_job,
+    fail_resolution_job,
+)
 from backend.models import BackgroundJob
 
 
@@ -44,15 +48,33 @@ def deliver_ticket_resolved(job_id: int) -> None:
             body,
             "sha256",
         ).hex()
-        response = httpx.post(
-            str(url),
-            content=body,
-            headers={
-                "Content-Type": "application/json",
-                "X-SupportDesk-Signature": f"sha256={signature}",
-            },
-            timeout=5.0,
-            follow_redirects=False,
-        )
-        response.raise_for_status()
+        try:
+            response = httpx.post(
+                str(url),
+                content=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-SupportDesk-Signature": f"sha256={signature}",
+                },
+                timeout=5.0,
+                follow_redirects=False,
+            )
+            response.raise_for_status()
+        except httpx.TimeoutException:
+            fail_resolution_job(db, job_id, token, "webhook_timeout", retryable=True)
+            return
+        except httpx.TransportError:
+            fail_resolution_job(db, job_id, token, "webhook_transport", retryable=True)
+            return
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            fail_resolution_job(
+                db,
+                job_id,
+                token,
+                f"webhook_http_{status}",
+                retryable=500 <= status < 600,
+            )
+            return
+
         complete_resolution_job(db, job_id, token)
