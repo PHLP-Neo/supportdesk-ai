@@ -3,7 +3,7 @@ from sqlalchemy import event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.models import Ticket, TicketAuditEvent
+from backend.models import Ticket, TicketAuditEvent, BackgroundJob
 
 ORIGIN = "http://127.0.0.1:8000"
 
@@ -311,6 +311,16 @@ def test_status_lifecycle_records_each_transition(
             .order_by(TicketAuditEvent.version_after)
         ).all()
 
+        job = session.scalars(
+            select(BackgroundJob).where(BackgroundJob.ticket_id == ticket_id)
+        ).one()
+        assert job.organisation_id == stored.organisation_id
+        assert job.ticket_version == editable_ticket["version"] + 2
+        assert job.kind == "ticket.resolved"
+        assert job.payload == {"status": "resolved"}
+        assert job.state == "queued"
+        assert job.attempts == 0
+
         assert len(audits) == 3
 
         for audit, (before, after) in zip(audits, transitions):
@@ -493,3 +503,53 @@ def test_ticket_update_requires_trusted_origin(
 
     assert response.status_code == 403
     assert_ticket_unchanged(db_connection, editable_ticket)
+
+
+def test_failed_job_insert_rolls_back_resolution(
+    client, editable_ticket, db_connection
+):
+    ticket_id = editable_ticket["id"]
+    url = f"/api/v1/tickets/{ticket_id}"
+    headers = {"Origin": ORIGIN}
+
+    started = client.patch(
+        url,
+        headers=headers,
+        json={"version": editable_ticket["version"], "status": "in_progress"},
+    )
+    assert started.status_code == 200
+    version = started.json()["version"]
+
+    def invalidate_job(_mapper, _connection, job):
+        job.attempts = -1
+
+    event.listen(BackgroundJob, "before_insert", invalidate_job)
+    try:
+        with pytest.raises(IntegrityError, match="ck_background_job_attempts"):
+            client.patch(
+                url,
+                headers=headers,
+                json={"version": version, "status": "resolved"},
+            )
+    finally:
+        event.remove(BackgroundJob, "before_insert", invalidate_job)
+
+    with Session(bind=db_connection) as session:
+        ticket = session.get(Ticket, ticket_id)
+        assert ticket.status == "in_progress"
+        assert ticket.version == version
+        assert (
+            session.scalar(
+                select(TicketAuditEvent.id).where(
+                    TicketAuditEvent.ticket_id == ticket_id,
+                    TicketAuditEvent.version_after == version + 1,
+                )
+            )
+            is None
+        )
+        assert (
+            session.scalar(
+                select(BackgroundJob.id).where(BackgroundJob.ticket_id == ticket_id)
+            )
+            is None
+        )

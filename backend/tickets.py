@@ -10,7 +10,7 @@ from pydantic import (
 )
 from sqlalchemy import func, select, update
 from backend.auth import CurrentUser, Db
-from backend.models import Comment, Ticket, TicketAuditEvent, User
+from backend.models import Comment, Ticket, TicketAuditEvent, User, BackgroundJob
 from backend.config import settings
 from backend.ticket_classifier import ClassifierUnavailable, suggest_category
 from backend.knowledge_search import KnowledgeHit, search_knowledge
@@ -383,6 +383,17 @@ def update_ticket(
                 changes=changes,
             )
         )
+
+        if changes.get("status", {}).get("after") == "resolved":
+            db.add(
+                BackgroundJob(
+                    organisation_id=ticket.organisation_id,
+                    ticket_id=ticket.id,
+                    ticket_version=payload.version + 1,
+                    kind="ticket.resolved",
+                    payload={"status": "resolved"},
+                )
+            )
 
         db.flush()
         db.refresh(ticket)

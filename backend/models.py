@@ -337,6 +337,43 @@ class TicketAuditEvent(Base):
     )
 
 
+class BackgroundJob(Base):
+    __tablename__ = "background_jobs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organisation_id", "ticket_id"],
+            ["tickets.organisation_id", "tickets.id"],
+            name="fk_background_job_ticket_organisation",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "ticket_id",
+            "ticket_version",
+            "kind",
+            name="uq_background_job_ticket_version_kind",
+        ),
+        CheckConstraint(
+            "state IN ('queued', 'running', 'succeeded', 'failed')",
+            name="ck_background_job_state",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_background_job_attempts"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    organisation_id: Mapped[int]
+    ticket_id: Mapped[int]
+    ticket_version: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSONB)
+    state: Mapped[str] = mapped_column(String(16), server_default="queued")
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+
 class Attachment(Base):
     __tablename__ = "attachments"
 
