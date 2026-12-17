@@ -32,6 +32,7 @@ def publish_knowledge(
         .where(
             KnowledgeDocument.organisation_id == organisation_id,
             KnowledgeDocument.product_version == product_version,
+            KnowledgeDocument.retired_at.is_(None),
         )
         .group_by(KnowledgeDocument.id)
     ).all()

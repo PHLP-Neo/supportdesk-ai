@@ -475,6 +475,8 @@ class KnowledgeDocument(Base):
     product_version: Mapped[str] = mapped_column(String(100))
     source_key: Mapped[str] = mapped_column(String(300))
 
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

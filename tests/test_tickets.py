@@ -8,6 +8,8 @@ from backend.models import Ticket
 from backend.config import settings
 from backend.knowledge_ingest import store_document
 from backend.knowledge_publish import publish_knowledge
+from backend.knowledge_search import published_chunks
+from backend.retire_knowledge import retire_document
 
 from pathlib import Path
 
@@ -439,3 +441,66 @@ def test_ticket_reply_draft_uses_published_evidence_without_posting(
 
     assert client.get(ticket_url).json() == ticket
     assert client.get(f"{ticket_url}/comments").json() == before_comments.json()
+
+def test_retired_knowledge_is_excluded_from_search_and_drafts(
+    client, ticket_accounts, db_connection, monkeypatch,
+):
+    scope = {
+        "organisation_id": ticket_accounts["owner"]["organisation_id"],
+        "product_version": "v1",
+    }
+    removed_url = "https://docs.example.invalid/legacy.md"
+    active_url = "https://docs.example.invalid/billing.md"
+
+    with Session(
+        bind=db_connection, join_transaction_mode="create_savepoint",
+    ) as db, db.begin():
+        for key, url, content in (
+            ("legacy.md", removed_url, b"Legacy export instructions."),
+            ("billing.md", active_url, b"Billing invoices are available in settings."),
+        ):
+            assert store_document(
+                db, **scope, source_key=key, title=key,
+                source_url=url, content=content,
+            )
+        publication_id = publish_knowledge(db, **scope).id
+
+    sign_in(client, ticket_accounts["owner"])
+    ticket = make_ticket(client)
+    sign_in(client, ticket_accounts["agent"])
+    base = f"{TICKETS_URL}/{ticket['id']}"
+    headers = {"Origin": ORIGIN}
+
+    def search(query):
+        response = client.post(
+            f"{base}/knowledge-search", headers=headers,
+            json={"query": query, "product_version": "v1"},
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    assert [hit["source_url"] for hit in search("legacy")] == [removed_url]
+
+    with Session(
+        bind=db_connection, join_transaction_mode="create_savepoint",
+    ) as db, db.begin():
+        assert retire_document(db, **scope, source_key="legacy.md")
+        assert not retire_document(db, **scope, source_key="legacy.md")
+        assert [hit.source_url for hit in published_chunks(db, **scope)] == [active_url]
+
+    assert search("legacy") == []
+    (active_hit,) = search("billing")
+    assert active_hit["source_url"] == active_url
+    assert active_hit["publication_id"] == publication_id
+
+    def unexpected_generation(*args, **kwargs):
+        pytest.fail("Draft generation ran without eligible evidence")
+
+    monkeypatch.setattr("backend.tickets.generate_draft_text", unexpected_generation)
+    draft = client.post(
+        f"{base}/reply-draft", headers=headers,
+        json={"query": "legacy", "product_version": "v1"},
+    )
+    assert draft.status_code == 200
+    assert draft.json()["status"] == "insufficient_evidence"
+    assert draft.json()["citations"] == []

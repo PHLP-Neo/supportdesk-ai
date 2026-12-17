@@ -32,14 +32,16 @@ HIT_COLUMNS = """
 PUBLICATION_JOINS = """
     FROM knowledge_publications p
     JOIN knowledge_publication_documents pd ON pd.publication_id = p.id
+    JOIN knowledge_documents d ON d.id = pd.document_id
     JOIN knowledge_document_revisions r ON r.id = pd.revision_id
     JOIN knowledge_chunks c ON c.revision_id = r.id
 """
 
 PUBLICATION_SCOPE = """
     WHERE p.organisation_id = :organisation_id
-      AND p.product_version = :product_version
-      AND p.is_current
+    AND p.product_version = :product_version
+    AND p.is_current
+    AND d.retired_at IS NULL
 """
 
 KEYWORD_SQL = text(f"""
