@@ -311,6 +311,51 @@ def test_ticket_knowledge_search_returns_citations_only_to_staff(
     )
     assert wrong_version.status_code == 200
     assert wrong_version.json() == []
+    revised_citation = "https://docs.example.invalid/revised/handling-errors.md"
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db, db.begin():
+        assert store_document(
+            db,
+            **scope,
+            source_key="handling-errors.md",
+            title="Handling errors",
+            source_url=revised_citation,
+            content=b"Raise HTTPException with status code 404 for a missing item.",
+        )
+
+    def current_hit():
+        result = client.post(url, headers=headers, json=query)
+        assert result.status_code == 200
+        (hit,) = result.json()
+        return hit
+
+    assert current_hit()["source_url"] == citation
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db:
+        with pytest.raises(RuntimeError, match="Simulated publication failure"):
+            with db.begin():
+                publish_knowledge(db, **scope)
+                raise RuntimeError("Simulated publication failure")
+
+    assert current_hit()["source_url"] == citation
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db, db.begin():
+        revised_publication_id = publish_knowledge(db, **scope).id
+
+    revised_hit = current_hit()
+    assert revised_hit["publication_id"] == revised_publication_id
+    assert revised_hit["revision_id"] != hits[0]["revision_id"]
+    assert revised_hit["source_url"] == revised_citation
+    assert "404 for a missing item" in revised_hit["passage"]
 
 
 def test_ticket_reply_draft_uses_published_evidence_without_posting(
