@@ -845,3 +845,61 @@ def test_job_status_is_visible_only_to_staff_in_the_same_organisation(
 
     client.cookies.clear()
     assert client.get(job_url).status_code == 401
+
+
+def test_admin_can_retry_failed_job_without_creating_a_new_job(
+    client,
+    editable_ticket,
+    ticket_accounts,
+    db_connection,
+):
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db, db.begin():
+        ticket = db.get(Ticket, editable_ticket["id"])
+        job = BackgroundJob(
+            organisation_id=ticket.organisation_id,
+            ticket_id=ticket.id,
+            ticket_version=ticket.version,
+            kind="ticket.resolved",
+            payload={"status": "resolved"},
+            state="failed",
+            attempts=3,
+            error_code="webhook_http_503",
+        )
+        db.add(job)
+        db.flush()
+        job_id = job.id
+
+    url = f"/api/v1/jobs/{job_id}/retry"
+    headers = {"Origin": ORIGIN}
+
+    sign_in(client, ticket_accounts["agent"])
+    assert client.post(url, headers=headers).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_admin"])
+    assert client.post(url, headers=headers).status_code == 404
+
+    sign_in(client, ticket_accounts["admin"])
+    response = client.post(url, headers=headers)
+    assert response.status_code == 202
+    assert response.json()["id"] == job_id
+    assert response.json()["state"] == "queued"
+    assert response.json()["attempts"] == 0
+    assert response.json()["manual_retries"] == 1
+    assert response.json()["error_code"] is None
+
+    assert client.post(url, headers=headers).status_code == 409
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db:
+        assert claim_resolution_job(db, job_id) is not None
+        with db.begin():
+            job = db.get(BackgroundJob, job_id)
+            assert job.state == "running"
+            assert job.attempts == 1
+            assert job.manual_retries == 1
+            assert job.payload == {"status": "resolved"}
