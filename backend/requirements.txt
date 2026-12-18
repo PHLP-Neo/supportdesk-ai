@@ -7,3 +7,4 @@ pwdlib[argon2]==0.4.2
 boto3==1.44.23
 httpx==0.29.0
 celery[redis]==5.7.0
+pgvector==0.5.1

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.dialects.postgresql import JSONB
 from backend.database import Base
 
+from pgvector.sqlalchemy import VECTOR
 
 class Organisation(Base):
     __tablename__ = "organisations"
@@ -556,6 +557,17 @@ class KnowledgeChunk(Base):
     start_word: Mapped[int] = mapped_column()
     end_word: Mapped[int] = mapped_column()
     text: Mapped[str] = mapped_column(Text)
+
+
+class KnowledgeChunkEmbedding(Base):
+    __tablename__ = "knowledge_chunk_embeddings"
+
+    chunk_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_chunks.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    model_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    embedding: Mapped[list[float]] = mapped_column(VECTOR(384))
 
 
 class KnowledgePublication(Base):
