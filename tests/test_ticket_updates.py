@@ -799,3 +799,49 @@ def test_webhook_failure_policy(
 
         assert job_dispatcher.dispatch_one(db) is None
         assert claim_resolution_job(db, job_id) is None
+
+
+def test_job_status_is_visible_only_to_staff_in_the_same_organisation(
+    client,
+    editable_ticket,
+    ticket_accounts,
+    db_connection,
+):
+    ticket = editable_ticket
+    ticket_url = f"/api/v1/tickets/{ticket['id']}"
+    for status in ("in_progress", "resolved"):
+        updated = client.patch(
+            ticket_url,
+            headers={"Origin": ORIGIN},
+            json={"version": ticket["version"], "status": status},
+        )
+        assert updated.status_code == 200
+        ticket = updated.json()
+
+    with Session(bind=db_connection) as db:
+        job_id = db.scalars(
+            select(BackgroundJob.id).where(BackgroundJob.ticket_id == ticket["id"])
+        ).one()
+
+    job_url = f"/api/v1/jobs/{job_id}"
+    for role in ("agent", "admin"):
+        sign_in(client, ticket_accounts[role])
+        response = client.get(job_url)
+        assert response.status_code == 200
+        job = response.json()
+        assert job["id"] == job_id
+        assert job["ticket_id"] == ticket["id"]
+        assert job["kind"] == "ticket.resolved"
+        assert job["state"] == "queued"
+        assert job["attempts"] == 0
+        assert job["error_code"] is None
+        assert "lease_token" not in job
+
+    sign_in(client, ticket_accounts["owner"])
+    assert client.get(job_url).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    assert client.get(job_url).status_code == 404
+
+    client.cookies.clear()
+    assert client.get(job_url).status_code == 401

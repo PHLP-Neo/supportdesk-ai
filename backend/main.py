@@ -7,10 +7,12 @@ from backend.tickets import router as tickets_router
 from backend.attachments import router as attachments_router
 from backend.demo_routes import router as demo_router
 from backend.invitations import router as invitations_router
+from backend.jobs import router as jobs_router
 
 app = FastAPI()
 app.include_router(demo_router)
 app.include_router(invitations_router)
+app.include_router(jobs_router)
 
 @app.middleware("http")
 async def check_request_origin(request: Request, call_next):
