@@ -8,9 +8,9 @@ from backend.config import settings
 from backend.database import engine
 from backend.job_queue import RESOLUTION_TASK, celery_app
 from backend.job_worker import (
-    claim_resolution_job,
-    complete_resolution_job,
-    fail_resolution_job,
+    claim_job,
+    complete_job,
+    fail_job,
 )
 from backend.models import BackgroundJob
 
@@ -23,7 +23,7 @@ def deliver_ticket_resolved(job_id: int) -> None:
         raise RuntimeError("Resolution webhook is not configured")
 
     with Session(engine) as db:
-        token = claim_resolution_job(db, job_id)
+        token = claim_job(db, job_id)
         if token is None:
             return
 
@@ -61,14 +61,14 @@ def deliver_ticket_resolved(job_id: int) -> None:
             )
             response.raise_for_status()
         except httpx.TimeoutException:
-            fail_resolution_job(db, job_id, token, "webhook_timeout", retryable=True)
+            fail_job(db, job_id, token, "webhook_timeout", retryable=True)
             return
         except httpx.TransportError:
-            fail_resolution_job(db, job_id, token, "webhook_transport", retryable=True)
+            fail_job(db, job_id, token, "webhook_transport", retryable=True)
             return
         except httpx.HTTPStatusError as error:
             status = error.response.status_code
-            fail_resolution_job(
+            fail_job(
                 db,
                 job_id,
                 token,
@@ -77,4 +77,4 @@ def deliver_ticket_resolved(job_id: int) -> None:
             )
             return
 
-        complete_resolution_job(db, job_id, token)
+        complete_job(db, job_id, token)

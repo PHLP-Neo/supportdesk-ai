@@ -4,12 +4,13 @@ import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.models import Ticket, BackgroundJob
+from backend.models import Ticket, BackgroundJob, User
 from backend.config import settings
 from backend.knowledge_ingest import store_document
 from backend.knowledge_publish import publish_knowledge
 from backend.knowledge_search import published_chunks
 from backend.retire_knowledge import retire_document
+from backend import draft_jobs, job_dispatcher
 
 from pathlib import Path
 
@@ -572,3 +573,101 @@ def test_staff_can_queue_distinct_reply_drafts_for_the_same_ticket_version(
             assert job.requested_by_id == agent["id"]
             assert job.kind == "ticket.reply_draft"
             assert job.result is None
+
+
+@pytest.mark.parametrize("revoke_staff_access", [False, True])
+def test_draft_worker_routes_and_rechecks_access(
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+    revoke_staff_access,
+):
+    monkeypatch.setattr(settings, "draft_jobs_enabled", True)
+    agent = ticket_accounts["agent"]
+    scope = {
+        "organisation_id": agent["organisation_id"],
+        "product_version": "v1",
+    }
+
+    def make_session():
+        return Session(
+            bind=db_connection,
+            join_transaction_mode="create_savepoint",
+        )
+
+    with make_session() as db, db.begin():
+        assert store_document(
+            db,
+            **scope,
+            source_key="errors.md",
+            title="Handling errors",
+            source_url="https://docs.example.invalid/errors.md",
+            content=b"Raise HTTPException with status code 404 for a missing item.",
+        )
+        publish_knowledge(db, **scope)
+        (hit,) = published_chunks(db, **scope)
+
+    sign_in(client, ticket_accounts["owner"])
+    ticket = make_ticket(client)
+    sign_in(client, agent)
+    response = client.post(
+        f"{TICKETS_URL}/{ticket['id']}/reply-draft/jobs",
+        headers={"Origin": ORIGIN},
+        json={"query": "HTTPException", "product_version": "v1"},
+    )
+    assert response.status_code == 202
+    job_id = response.json()["id"]
+
+    published = []
+    monkeypatch.setattr(
+        job_dispatcher.celery_app,
+        "send_task",
+        lambda task, **options: published.append((task, options)),
+    )
+    with make_session() as db:
+        assert job_dispatcher.dispatch_one(db) == job_id
+
+    assert published == [
+        (
+            "supportdesk.generate_reply_draft",
+            {"args": [job_id], "queue": "supportdesk.ai", "retry": False},
+        )
+    ]
+
+    if revoke_staff_access:
+        with make_session() as db, db.begin():
+            db.get(User, agent["id"]).role = "customer"
+
+    model_calls = []
+
+    def generate(prompt):
+        model_calls.append(prompt)
+        return json.dumps(
+            {
+                "status": "draft",
+                "draft": "Raise HTTPException with a 404 status code.",
+                "source_ids": [hit.chunk_id],
+            }
+        )
+
+    monkeypatch.setattr(draft_jobs, "Session", lambda _engine: make_session())
+    monkeypatch.setattr(draft_jobs, "generate_draft_text", generate)
+    draft_jobs.generate_reply_draft_job.run(job_id)
+
+    with make_session() as db:
+        job = db.get(BackgroundJob, job_id)
+        assert job.attempts == 1
+        if revoke_staff_access:
+            assert model_calls == []
+            assert job.state == "failed"
+            assert job.error_code == "draft_request_unavailable"
+            assert job.result is None
+        else:
+            assert len(model_calls) == 1
+            assert job.state == "succeeded"
+            assert job.result == {
+                "status": "draft",
+                "text": "Raise HTTPException with a 404 status code.",
+                "source_ids": [hit.chunk_id],
+            }

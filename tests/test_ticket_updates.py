@@ -12,8 +12,8 @@ from kombu.exceptions import OperationalError
 from backend import job_dispatcher, job_tasks
 from backend.models import Ticket, TicketAuditEvent, BackgroundJob
 from backend.job_worker import (
-    claim_resolution_job,
-    complete_resolution_job,
+    claim_job,
+    complete_job,
     recover_expired_leases,
 )
 
@@ -646,9 +646,9 @@ def test_resolution_job_can_only_be_claimed_once(editable_ticket, db_connection)
             db.flush()
             job_id = job.id
 
-        token = claim_resolution_job(db, job_id)
+        token = claim_job(db, job_id)
         assert token is not None
-        assert claim_resolution_job(db, job_id) is None
+        assert claim_job(db, job_id) is None
 
         with db.begin():
             job = db.get(BackgroundJob, job_id)
@@ -658,14 +658,14 @@ def test_resolution_job_can_only_be_claimed_once(editable_ticket, db_connection)
             assert job.lease_expires_at > job.created_at
             job.lease_expires_at = job.created_at
 
-        assert complete_resolution_job(db, job_id, token) is False
+        assert complete_job(db, job_id, token) is False
         assert recover_expired_leases(db) == 1
 
-        new_token = claim_resolution_job(db, job_id)
+        new_token = claim_job(db, job_id)
         assert new_token is not None
         assert new_token != token
-        assert complete_resolution_job(db, job_id, token) is False
-        assert complete_resolution_job(db, job_id, new_token) is True
+        assert complete_job(db, job_id, token) is False
+        assert complete_job(db, job_id, new_token) is True
 
         with db.begin():
             job = db.get(BackgroundJob, job_id)
@@ -798,7 +798,7 @@ def test_webhook_failure_policy(
                 job.dispatch_after = now
 
         assert job_dispatcher.dispatch_one(db) is None
-        assert claim_resolution_job(db, job_id) is None
+        assert claim_job(db, job_id) is None
 
 
 def test_job_status_is_visible_only_to_staff_in_the_same_organisation(
@@ -896,7 +896,7 @@ def test_admin_can_retry_failed_job_without_creating_a_new_job(
         bind=db_connection,
         join_transaction_mode="create_savepoint",
     ) as db:
-        assert claim_resolution_job(db, job_id) is not None
+        assert claim_job(db, job_id) is not None
         with db.begin():
             job = db.get(BackgroundJob, job_id)
             assert job.state == "running"

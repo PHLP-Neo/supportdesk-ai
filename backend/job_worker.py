@@ -2,7 +2,7 @@ from datetime import timedelta
 from uuid import uuid4
 from random import uniform
 
-from sqlalchemy import func, update, case, select
+from sqlalchemy import func, update, case, select, null
 from sqlalchemy.orm import Session
 
 from backend.models import BackgroundJob
@@ -11,14 +11,19 @@ JOB_LEASE = timedelta(minutes=2)
 MAX_ATTEMPTS = 3
 
 
-def claim_resolution_job(db: Session, job_id: int) -> str | None:
+def claim_job(
+    db: Session,
+    job_id: int,
+    *,
+    kind: str = "ticket.resolved",
+) -> str | None:
     token = str(uuid4())
     with db.begin():
         return db.scalar(
             update(BackgroundJob)
             .where(
                 BackgroundJob.id == job_id,
-                BackgroundJob.kind == "ticket.resolved",
+                BackgroundJob.kind == kind,
                 BackgroundJob.state == "queued",
                 BackgroundJob.attempts < MAX_ATTEMPTS,
                 BackgroundJob.available_at <= func.now(),
@@ -38,7 +43,7 @@ def recover_expired_leases(db: Session) -> int:
         result = db.execute(
             update(BackgroundJob)
             .where(
-                BackgroundJob.kind == "ticket.resolved",
+                BackgroundJob.kind.in_(("ticket.resolved", "ticket.reply_draft")),
                 BackgroundJob.state == "running",
                 BackgroundJob.lease_expires_at <= func.now(),
             )
@@ -56,19 +61,27 @@ def recover_expired_leases(db: Session) -> int:
         return result.rowcount
 
 
-def complete_resolution_job(db: Session, job_id: int, token: str) -> bool:
+def complete_job(
+    db: Session,
+    job_id: int,
+    token: str,
+    *,
+    kind: str = "ticket.resolved",
+    result: dict | None = None,
+) -> bool:
     with db.begin():
         completed_id = db.scalar(
             update(BackgroundJob)
             .where(
                 BackgroundJob.id == job_id,
-                BackgroundJob.kind == "ticket.resolved",
+                BackgroundJob.kind == kind,
                 BackgroundJob.state == "running",
                 BackgroundJob.lease_token == token,
                 BackgroundJob.lease_expires_at > func.now(),
             )
             .values(
                 state="succeeded",
+                result=result if result is not None else null(),
                 error_code=None,
                 lease_token=None,
                 lease_expires_at=None,
@@ -78,20 +91,21 @@ def complete_resolution_job(db: Session, job_id: int, token: str) -> bool:
         return completed_id is not None
 
 
-def fail_resolution_job(
+def fail_job(
     db: Session,
     job_id: int,
     token: str,
     error_code: str,
     *,
     retryable: bool,
+    kind: str = "ticket.resolved",
 ) -> bool:
     with db.begin():
         job = db.scalar(
             select(BackgroundJob)
             .where(
                 BackgroundJob.id == job_id,
-                BackgroundJob.kind == "ticket.resolved",
+                BackgroundJob.kind == kind,
                 BackgroundJob.state == "running",
                 BackgroundJob.lease_token == token,
                 BackgroundJob.lease_expires_at > func.now(),
