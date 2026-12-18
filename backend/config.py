@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     visitor_demo_enabled: bool = False
     registration_enabled: bool = False
     classifier_model_path: Path | None = None
+    classifier_jobs_enabled: bool = False
     openai_api_key: SecretStr | None = None
     draft_model: str | None = None
     draft_jobs_enabled: bool = False

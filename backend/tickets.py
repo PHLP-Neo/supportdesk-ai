@@ -469,6 +469,52 @@ def list_ticket_assignees(
     return db.scalars(statement).all()
 
 
+def enqueue_staff_ticket_job(
+    db: Session,
+    user: User,
+    ticket_id: int,
+    *,
+    kind: str,
+    payload: dict,
+) -> JobStatus:
+    ticket = get_visible_ticket(ticket_id, user, db)
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+
+    job = BackgroundJob(
+        organisation_id=ticket.organisation_id,
+        ticket_id=ticket.id,
+        ticket_version=ticket.version,
+        kind=kind,
+        requested_by_id=user.id,
+        payload=payload,
+    )
+    db.add(job)
+    db.flush()
+
+    response = JobStatus.model_validate(job)
+    db.commit()
+    return response
+
+
+@router.post(
+    "/{ticket_id}/category-suggestion/jobs",
+    response_model=JobStatus,
+    status_code=202,
+)
+def queue_ticket_category_suggestion(ticket_id: int, user: CurrentUser, db: Db):
+    if not settings.classifier_jobs_enabled:
+        raise HTTPException(status_code=404, detail="Classifier jobs unavailable")
+
+    return enqueue_staff_ticket_job(
+        db,
+        user,
+        ticket_id,
+        kind="ticket.classify",
+        payload={},
+    )
+
+
 @router.post(
     "/{ticket_id}/category-suggestion",
     response_model=CategorySuggestionResponse,
@@ -543,24 +589,13 @@ def queue_ticket_reply_draft(
     if not settings.draft_jobs_enabled:
         raise HTTPException(status_code=404, detail="Draft jobs unavailable")
 
-    ticket = get_visible_ticket(ticket_id, user, db)
-    if user.role not in {"agent", "admin"}:
-        raise HTTPException(status_code=403, detail="Staff access required")
-
-    job = BackgroundJob(
-        organisation_id=ticket.organisation_id,
-        ticket_id=ticket.id,
-        ticket_version=ticket.version,
+    return enqueue_staff_ticket_job(
+        db,
+        user,
+        ticket_id,
         kind="ticket.reply_draft",
-        requested_by_id=user.id,
         payload=request.model_dump(),
     )
-    db.add(job)
-    db.flush()
-
-    response = JobStatus.model_validate(job)
-    db.commit()
-    return response
 
 
 @router.post(

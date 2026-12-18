@@ -762,3 +762,50 @@ def test_draft_result_is_hidden_when_uncited_context_is_retired(
     assert response.json() == {
         "detail": "Draft evidence changed. Generate a new draft."
     }
+
+
+def test_staff_can_queue_classification_without_changing_the_ticket(
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+):
+    owner = ticket_accounts["owner"]
+    agent = ticket_accounts["agent"]
+    sign_in(client, owner)
+    ticket = make_ticket(client)
+    url = f"{TICKETS_URL}/{ticket['id']}/category-suggestion/jobs"
+    headers = {"Origin": ORIGIN}
+
+    monkeypatch.setattr(settings, "classifier_jobs_enabled", False)
+    sign_in(client, agent)
+    assert client.post(url, headers=headers).status_code == 404
+
+    monkeypatch.setattr(settings, "classifier_jobs_enabled", True)
+    sign_in(client, owner)
+    assert client.post(url, headers=headers).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    assert client.post(url, headers=headers).status_code == 404
+
+    def unexpected_inference(*args, **kwargs):
+        pytest.fail("Queueing classification ran inference")
+
+    monkeypatch.setattr("backend.tickets.suggest_category", unexpected_inference)
+    sign_in(client, agent)
+    response = client.post(url, headers=headers)
+    assert response.status_code == 202
+    assert response.json()["state"] == "queued"
+
+    with Session(bind=db_connection) as db:
+        job = db.get(BackgroundJob, response.json()["id"])
+        assert job.kind == "ticket.classify"
+        assert job.requested_by_id == agent["id"]
+        assert job.organisation_id == owner["organisation_id"]
+        assert job.ticket_id == ticket["id"]
+        assert job.ticket_version == ticket["version"]
+        assert job.result is None
+
+        stored = db.get(Ticket, ticket["id"])
+        assert stored.category == ticket["category"]
+        assert stored.version == ticket["version"]
