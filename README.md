@@ -4,9 +4,11 @@
 
 SupportDesk is a support ticket application for multiple organisations. Customers can report a problem, follow its progress and read public replies. Agents can assign work, change priority and leave internal notes that customers cannot read.
 
-**Public release v0.1.0** uses [commit 7ea16f2](https://github.com/PHLP-Neo/supportdesk-ai/commit/7ea16f2). Sign-in requires a demo account. To try both roles with your own password, run the app locally. The current development branch adds S3-compatible storage and file validation. Ticket uploads and AI assistance are still in development.
+**Public release v0.5.0** is available on the [live site](https://supportdesk.phlpneo.com/). Click **Try live demo**, create a ticket as a customer, then switch to agent view to update its priority and post a reply. Switch back to see both changes on the same ticket. The visitor demo opens a temporary workspace without credentials.
 
-## Try the workflow
+Staff accounts can search published documentation and review editable AI drafts with citations. Public self-registration and visitor attachment uploads are disabled.
+
+## Try the workflow locally
 
 1. Sign in locally as `customer1.a@example.com`, create a ticket and refresh the page to check persistence.
 2. Sign out and sign in as `agent.a@example.com`. Assign the ticket, change its priority and save. Open the history to see the changes grouped under one update.
