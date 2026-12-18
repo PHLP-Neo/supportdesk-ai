@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr, AnyHttpUrl
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -41,6 +42,7 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     draft_model: str | None = None
     draft_jobs_enabled: bool = False
+    knowledge_retrieval_mode: Literal["auto", "pgvector", "hybrid"] = "auto"
     knowledge_index_dir: Path | None = None
     knowledge_embedding_model_dir: Path | None = None
     knowledge_embedding_timeout_seconds: float = Field(default=2.0, gt=0, le=10)

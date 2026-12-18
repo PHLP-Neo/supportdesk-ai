@@ -252,3 +252,97 @@ def test_pgvector_reads_only_current_active_chunks_in_scope(
 
         assert retire_document(db, **scope, source_key="login.md")
         assert search_pgvector(db, **scope, query_embedding=vector) == []
+
+
+def test_pgvector_and_hybrid_modes_route_and_fall_back(
+    db_connection,
+    ticket_accounts,
+    monkeypatch,
+    tmp_path,
+):
+    from backend import knowledge_search as search_module
+    from backend.config import settings
+
+    scope = {
+        "organisation_id": ticket_accounts["owner"]["organisation_id"],
+        "product_version": "v1",
+    }
+    query_vector = [1.0] + [0.0] * (DIMENSIONS - 1)
+    calls = []
+
+    def encode(model_dir, query, timeout):
+        calls.append(query)
+        return query_vector
+
+    monkeypatch.setattr(settings, "knowledge_retrieval_mode", "pgvector")
+    monkeypatch.setattr(settings, "knowledge_embedding_model_dir", tmp_path)
+    monkeypatch.setattr(search_module, "embed_query_with_deadline", encode)
+
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        assert store_document(
+            db,
+            **scope,
+            source_key="login.md",
+            title="Login",
+            source_url="https://docs.example.invalid/login.md",
+            content=b"Reset your password from the login screen.",
+        )
+        assert store_document(
+            db,
+            **scope,
+            source_key="settings.md",
+            title="Settings",
+            source_url="https://docs.example.invalid/settings.md",
+            content=b"Open your account settings.",
+        )
+        publish_knowledge(db, **scope)
+        chunks = {hit.title: hit for hit in published_chunks(db, **scope)}
+
+        db.add(
+            KnowledgeChunkEmbedding(
+                chunk_id=chunks["Settings"].chunk_id,
+                model_key=MODEL_NAME,
+                embedding=query_vector,
+            )
+        )
+        db.flush()
+        assert [
+            hit.title for hit in search_knowledge(db, **scope, query="password")
+        ] == ["Login"]
+        assert calls == []
+
+        db.add(
+            KnowledgeChunkEmbedding(
+                chunk_id=chunks["Login"].chunk_id,
+                model_key=MODEL_NAME,
+                embedding=[0.0, 1.0] + [0.0] * (DIMENSIONS - 2),
+            )
+        )
+        db.flush()
+        assert [
+            hit.title for hit in search_knowledge(db, **scope, query="password")
+        ] == [
+            "Settings",
+            "Login",
+        ]
+        assert calls == ["password"]
+
+        monkeypatch.setattr(search_module, "embed_query_with_deadline", lambda *_: None)
+        assert [
+            hit.title for hit in search_knowledge(db, **scope, query="password")
+        ] == ["Login"]
+        monkeypatch.setattr(settings, "knowledge_retrieval_mode", "hybrid")
+        monkeypatch.setattr(search_module, "embed_query_with_deadline", encode)
+
+        # Only "password" matches. OR keyword retrieval still supplies Login.
+        hybrid_query = "password rhinoceros"
+        hits = search_knowledge(db, **scope, query=hybrid_query, limit=2)
+        assert [hit.title for hit in hits] == ["Login", "Settings"]
+        assert hits[0].score > hits[1].score
+
+        hits = search_knowledge(db, **scope, query=hybrid_query, limit=1)
+        assert [hit.title for hit in hits] == ["Login"]
+
+        monkeypatch.setattr(search_module, "embed_query_with_deadline", lambda *_: None)
+        hits = search_knowledge(db, **scope, query=hybrid_query)
+        assert [hit.title for hit in hits] == ["Login"]

@@ -11,6 +11,7 @@ from backend.knowledge_semantic import (
     corpus_signature,
     index_path,
     rank_with_deadline,
+    embed_query_with_deadline,
 )
 
 @dataclass(frozen=True)
@@ -50,17 +51,24 @@ PUBLICATION_SCOPE = """
     AND d.retired_at IS NULL
 """
 
-KEYWORD_SQL = text(f"""
-    WITH search_query AS (
-        SELECT plainto_tsquery('english', :query) AS terms
-    )
-    SELECT {HIT_COLUMNS}, ts_rank(to_tsvector('english', c.text), q.terms) AS score
-    {PUBLICATION_JOINS}
-    CROSS JOIN search_query q
-    {PUBLICATION_SCOPE}
-      AND to_tsvector('english', c.text) @@ q.terms
-    ORDER BY score DESC, c.id
-    LIMIT :limit
+
+def _keyword_statement(terms_sql):
+    return text(f"""
+        WITH search_query AS ({terms_sql})
+        SELECT {HIT_COLUMNS}, ts_rank(to_tsvector('english', c.text), q.terms) AS score
+        {PUBLICATION_JOINS}
+        CROSS JOIN search_query q
+        {PUBLICATION_SCOPE}
+          AND to_tsvector('english', c.text) @@ q.terms
+        ORDER BY score DESC, c.id
+        LIMIT :limit
+    """)
+
+
+KEYWORD_SQL = _keyword_statement("SELECT plainto_tsquery('english', :query) AS terms")
+KEYWORD_OR_SQL = _keyword_statement("""
+    SELECT string_agg(quote_literal(term), ' | ')::tsquery AS terms
+    FROM unnest(tsvector_to_array(to_tsvector('english', :query))) AS terms(term)
 """)
 
 PGVECTOR_SQL = text(f"""
@@ -76,6 +84,14 @@ PGVECTOR_SQL = text(f"""
     ORDER BY e.embedding <=> q.embedding, c.id
     LIMIT :limit
 """).bindparams(bindparam("query_embedding", type_=VECTOR(DIMENSIONS)))
+
+PGVECTOR_READY_SQL = text(f"""
+    SELECT count(*) > 0 AND count(e.chunk_id) = count(*)
+    {PUBLICATION_JOINS}
+    LEFT JOIN knowledge_chunk_embeddings e
+      ON e.chunk_id = c.id AND e.model_key = :model_key
+    {PUBLICATION_SCOPE}
+""")
 
 PUBLISHED_CHUNKS_SQL = text(f"""
     SELECT {HIT_COLUMNS}, CAST(0.0 AS double precision) AS score
@@ -132,6 +148,21 @@ def search_pgvector(
     return [KnowledgeHit(**row) for row in rows]
 
 
+def _fuse_hits(semantic, lexical, limit):
+    scores = {}
+    hits = {}
+    for ranked in (semantic, lexical):
+        for rank, hit in enumerate(ranked, start=1):
+            hits[hit.chunk_id] = hit
+            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (60 + rank)
+
+    ranked_ids = sorted(scores, key=lambda chunk_id: (-scores[chunk_id], chunk_id))
+    return [
+        replace(hits[chunk_id], score=scores[chunk_id])
+        for chunk_id in ranked_ids[:limit]
+    ]
+
+
 def search_knowledge(
     db: Session,
     *,
@@ -148,7 +179,35 @@ def search_knowledge(
 
     index_dir = settings.knowledge_index_dir
     model_dir = settings.knowledge_embedding_model_dir
-    if index_dir is not None and model_dir is not None:
+    mode = settings.knowledge_retrieval_mode
+    scope = {"organisation_id": organisation_id, "product_version": product_version}
+    if mode in {"pgvector", "hybrid"}:
+        if model_dir is not None and db.scalar(
+            PGVECTOR_READY_SQL, {**scope, "model_key": MODEL_NAME}
+        ):
+            embedding = embed_query_with_deadline(
+                model_dir, query, settings.knowledge_embedding_timeout_seconds
+            )
+            if embedding is not None:
+                candidate_limit = 20 if mode == "hybrid" else limit
+                results = search_pgvector(
+                    db, **scope, query_embedding=embedding, limit=candidate_limit
+                )
+                if results:
+                    if mode == "hybrid":
+                        rows = db.execute(
+                            KEYWORD_OR_SQL,
+                            {**scope, "query": query, "limit": candidate_limit},
+                        ).mappings()
+                        results = _fuse_hits(
+                            results, [KnowledgeHit(**row) for row in rows], limit
+                        )
+                    if include_neighbours and len(results) < 5:
+                        return _append_neighbours(
+                            results, published_chunks(db, **scope)
+                        )
+                    return results
+    elif index_dir is not None and model_dir is not None:
         hits = published_chunks(db, organisation_id, product_version)
         if not hits:
             return []
@@ -168,7 +227,7 @@ def search_knowledge(
                 return _append_neighbours(results, hits) if include_neighbours else results
 
     rows = db.execute(
-        KEYWORD_SQL,
+        KEYWORD_OR_SQL if mode == "hybrid" else KEYWORD_SQL,
         {
             "organisation_id": organisation_id,
             "product_version": product_version,

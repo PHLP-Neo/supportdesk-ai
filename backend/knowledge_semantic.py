@@ -54,6 +54,16 @@ def _load_index(path, _modified_ns, _size):
         return archive["signature"].item(), archive["vectors"]
 
 
+def _embed_query(model_path, query):
+    import numpy as np
+
+    vector = np.asarray(next(load_model(model_path).query_embed(query)))
+    norm = np.linalg.norm(vector)
+    if vector.shape != (DIMENSIONS,) or not np.isfinite(norm) or norm <= 0:
+        return None
+    return vector / norm
+
+
 def _rank(path, signature, count, model_path, query, limit):
     import numpy as np
 
@@ -64,24 +74,22 @@ def _rank(path, signature, count, model_path, query, limit):
     if not np.isfinite(vectors).all():
         return None
 
-    vector = np.asarray(next(load_model(model_path).query_embed(query)))
-    norm = np.linalg.norm(vector)
-    if vector.shape != (DIMENSIONS,) or not np.isfinite(norm) or norm <= 0:
+    vector = _embed_query(model_path, query)
+    if vector is None:
         return None
-    scores = vectors @ (vector / norm)
+    scores = vectors @ vector
     if not np.isfinite(scores).all():
         return None
     indexes = np.argsort(-scores, kind="stable")[:limit]
     return [(int(index), float(scores[index])) for index in indexes]
 
 
-def rank_with_deadline(path, signature, count, model_path, query, limit, timeout):
-    """Return None when the single inference slot is busy or unavailable."""
+def _run_with_deadline(operation, *args, timeout):
     global _pending
     with _lock:
         if _pending is not None and not _pending.done():
             return None
-        future = _executor.submit(_rank, path, signature, count, model_path, query, limit)
+        future = _executor.submit(operation, *args)
         _pending = future
 
     try:
@@ -89,5 +97,18 @@ def rank_with_deadline(path, signature, count, model_path, query, limit, timeout
     except TimeoutError:
         logger.warning("Semantic knowledge search timed out")
     except Exception as error:
-        logger.warning("Semantic knowledge search unavailable (%s)", type(error).__name__)
+        logger.warning(
+            "Semantic knowledge search unavailable (%s)", type(error).__name__
+        )
     return None
+
+
+def rank_with_deadline(path, signature, count, model_path, query, limit, timeout):
+    return _run_with_deadline(
+        _rank, path, signature, count, model_path, query, limit, timeout=timeout
+    )
+
+
+def embed_query_with_deadline(model_path, query, timeout):
+    vector = _run_with_deadline(_embed_query, model_path, query, timeout=timeout)
+    return vector.tolist() if vector is not None else None
