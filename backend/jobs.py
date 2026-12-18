@@ -3,7 +3,11 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, func
+from dataclasses import replace
 
+from backend.config import settings
+from backend.knowledge_search import published_chunks
+from backend.reply_draft import ReplyDraft
 from backend.auth import CurrentUser, Db
 from backend.models import BackgroundJob
 
@@ -72,3 +76,49 @@ def retry_job(job_id: int, user: CurrentUser, db: Db):
     response = JobStatus.model_validate(job)
     db.commit()
     return response
+
+
+@router.get("/{job_id}/reply-draft", response_model=ReplyDraft)
+def get_reply_draft_result(job_id: int, user: CurrentUser, db: Db):
+    if not settings.draft_jobs_enabled:
+        raise HTTPException(status_code=404, detail="Draft jobs unavailable")
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+
+    job = db.scalar(
+        select(BackgroundJob).where(
+            BackgroundJob.id == job_id,
+            BackgroundJob.organisation_id == user.organisation_id,
+            BackgroundJob.kind == "ticket.reply_draft",
+        )
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.state != "succeeded" or job.result is None:
+        raise HTTPException(status_code=409, detail="Draft is not ready")
+
+    result = job.result
+    if result["status"] == "insufficient_evidence":
+        return ReplyDraft("insufficient_evidence", None, ())
+
+    sources = {
+        hit.chunk_id: hit
+        for hit in published_chunks(
+            db,
+            job.organisation_id,
+            job.payload["product_version"],
+        )
+    }
+    context_ids = result.get("context_ids", [])
+    source_ids = result["source_ids"]
+    if not context_ids or not set(context_ids + source_ids).issubset(sources):
+        raise HTTPException(
+            status_code=409,
+            detail="Draft evidence changed. Generate a new draft.",
+        )
+
+    citations = tuple(
+        replace(sources[chunk_id], passage=sources[chunk_id].passage[:1600])
+        for chunk_id in source_ids
+    )
+    return ReplyDraft("draft", result["text"], citations)

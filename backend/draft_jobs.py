@@ -108,5 +108,6 @@ def generate_reply_draft_job(job_id: int) -> None:
                 "status": draft.status,
                 "text": draft.text,
                 "source_ids": [hit.chunk_id for hit in draft.citations],
+                "context_ids": [hit.chunk_id for hit in hits[:5]],
             },
         )

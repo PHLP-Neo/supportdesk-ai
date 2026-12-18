@@ -670,4 +670,95 @@ def test_draft_worker_routes_and_rechecks_access(
                 "status": "draft",
                 "text": "Raise HTTPException with a 404 status code.",
                 "source_ids": [hit.chunk_id],
+                "context_ids": [hit.chunk_id],
             }
+
+
+def test_draft_result_is_hidden_when_uncited_context_is_retired(
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "draft_jobs_enabled", True)
+    agent = ticket_accounts["agent"]
+    scope = {
+        "organisation_id": agent["organisation_id"],
+        "product_version": "v1",
+    }
+
+    sign_in(client, ticket_accounts["owner"])
+    ticket = make_ticket(client)
+
+    def make_session():
+        return Session(
+            bind=db_connection,
+            join_transaction_mode="create_savepoint",
+        )
+
+    with make_session() as db, db.begin():
+        for key, content in (
+            ("current.md", b"Use HTTPException for a missing item."),
+            ("legacy.md", b"Legacy guidance used an older error format."),
+        ):
+            assert store_document(
+                db,
+                **scope,
+                source_key=key,
+                title=key,
+                source_url=f"https://docs.example.invalid/{key}",
+                content=content,
+            )
+        publish_knowledge(db, **scope)
+        chunks = {hit.title: hit.chunk_id for hit in published_chunks(db, **scope)}
+
+        job = BackgroundJob(
+            organisation_id=scope["organisation_id"],
+            ticket_id=ticket["id"],
+            ticket_version=ticket["version"],
+            kind="ticket.reply_draft",
+            requested_by_id=agent["id"],
+            payload={"product_version": "v1", "query": "HTTPException", "limit": 5},
+        )
+        db.add(job)
+        db.flush()
+        job_id = job.id
+
+    url = f"/api/v1/jobs/{job_id}/reply-draft"
+    sign_in(client, ticket_accounts["owner"])
+    assert client.get(url).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    assert client.get(url).status_code == 404
+
+    sign_in(client, agent)
+    assert client.get(url).status_code == 409
+
+    with make_session() as db, db.begin():
+        job = db.get(BackgroundJob, job_id)
+        job.state = "succeeded"
+        job.result = {
+            "status": "draft",
+            "text": "Raise HTTPException when the item is missing.",
+            "source_ids": [chunks["current.md"]],
+            "context_ids": [chunks["current.md"], chunks["legacy.md"]],
+        }
+
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.json()["text"] == "Raise HTTPException when the item is missing."
+    assert [hit["chunk_id"] for hit in response.json()["citations"]] == [
+        chunks["current.md"],
+    ]
+
+    with make_session() as db, db.begin():
+        assert retire_document(db, **scope, source_key="legacy.md")
+        assert [hit.chunk_id for hit in published_chunks(db, **scope)] == [
+            chunks["current.md"],
+        ]
+
+    response = client.get(url)
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "Draft evidence changed. Generate a new draft."
+    }
