@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from './api'
 import type {
@@ -69,6 +69,11 @@ export default function TicketEditor({
     const [suggestion, setSuggestion] = useState<CategorySuggestion | null>(null)
     const [error, setError] = useState('')
     const [conflict, setConflict] = useState(false)
+    const suggestionRequest = useRef<AbortController | null>(null)
+
+    useEffect(() => () => {
+        suggestionRequest.current?.abort()
+    }, [])
 
     useEffect(() => {
         let active = true
@@ -142,17 +147,22 @@ export default function TicketEditor({
     )
 
     async function handleSuggestCategory() {
-        if (loading || busy || suggesting || conflict) return
+        if (loading || busy || suggesting || conflict || suggestionRequest.current) return
 
+        const controller = new AbortController()
+        suggestionRequest.current = controller
         setSuggesting(true)
         setError('')
         setSuggestion(null)
 
         try {
-            const result = await api.suggestTicketCategory(ticket.id)
+            const result = await api.suggestTicketCategory(ticket.id, controller.signal)
+            if (controller.signal.aborted) return
+
             setCategory(result.category)
             setSuggestion(result)
         } catch (requestError: unknown) {
+            if (controller.signal.aborted) return
             if (requestError instanceof ApiError && requestError.status === 401) {
                 onSessionExpired()
                 return
@@ -164,7 +174,8 @@ export default function TicketEditor({
                     : 'Unable to suggest a category.',
             )
         } finally {
-            setSuggesting(false)
+            suggestionRequest.current = null
+            if (!controller.signal.aborted) setSuggesting(false)
         }
     }
 

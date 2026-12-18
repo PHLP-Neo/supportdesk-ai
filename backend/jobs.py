@@ -4,13 +4,13 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, func
 from dataclasses import replace
+from typing import Literal
 
 from backend.config import settings
 from backend.knowledge_search import published_chunks
 from backend.reply_draft import ReplyDraft
 from backend.auth import CurrentUser, Db
-from backend.models import BackgroundJob
-
+from backend.models import BackgroundJob, Ticket
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 
@@ -26,6 +26,11 @@ class JobStatus(BaseModel):
     manual_retries: int
     error_code: str | None
     created_at: datetime
+
+
+class CategorySuggestionResponse(BaseModel):
+    category: Literal["bug", "documentation", "feature", "question"]
+    model_version: str
 
 
 @router.get("/{job_id}", response_model=JobStatus)
@@ -129,3 +134,40 @@ def draft_jobs_status(user: CurrentUser) -> dict[str, bool]:
     if user.role not in {"agent", "admin"}:
         raise HTTPException(status_code=403, detail="Staff access required")
     return {"enabled": settings.draft_jobs_enabled}
+
+
+@router.get("/classifier/status")
+def classifier_jobs_status(user: CurrentUser) -> dict[str, bool]:
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+    return {"enabled": settings.classifier_jobs_enabled}
+
+
+@router.get("/{job_id}/category-suggestion", response_model=CategorySuggestionResponse)
+def get_category_suggestion_result(job_id: int, user: CurrentUser, db: Db):
+    if not settings.classifier_jobs_enabled:
+        raise HTTPException(status_code=404, detail="Classifier jobs unavailable")
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+
+    row = db.execute(
+        select(BackgroundJob, Ticket.version)
+        .join(Ticket, Ticket.id == BackgroundJob.ticket_id)
+        .where(
+            BackgroundJob.id == job_id,
+            BackgroundJob.organisation_id == user.organisation_id,
+            BackgroundJob.kind == "ticket.classify",
+        )
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    job, current_version = row
+    if job.state != "succeeded" or job.result is None:
+        raise HTTPException(status_code=409, detail="Category suggestion is not ready")
+    if job.ticket_version != current_version:
+        raise HTTPException(
+            status_code=409,
+            detail="Ticket changed. Request a new category suggestion.",
+        )
+    return job.result

@@ -21,7 +21,7 @@ from backend.reply_draft import (
     draft_reply,
     generate_draft_text,
 )
-from backend.jobs import JobStatus
+from backend.jobs import CategorySuggestionResponse, JobStatus
 
 from sqlalchemy.orm import Session
 
@@ -64,11 +64,6 @@ class TicketResponse(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
-
-
-class CategorySuggestionResponse(BaseModel):
-    category: Literal["bug", "documentation", "feature", "question"]
-    model_version: str
 
 
 class TicketKnowledgeSearchRequest(BaseModel):

@@ -377,3 +377,48 @@ test('staff can edit a cited reply draft returned by the job queue', async ({ pa
     await expect(page.getByRole('textbox', { name: 'Public reply' })).toHaveValue('')
     await expect(page.getByText('No replies on this page.', { exact: true })).toBeVisible()
 })
+
+test('staff can review and override a queued category suggestion before saving', async ({ page }) => {
+    const title = `E2E queued category ${crypto.randomUUID()}`
+    const jobId = 1002
+
+    await signIn(page, 'agent.a@example.com')
+    await page.getByLabel('Title').fill(title)
+    await page.getByLabel('Description').fill('Export crashes after the update.')
+    await page.getByRole('button', { name: 'Create ticket' }).click()
+    const created = page.getByText(/Ticket #\d+ created\./)
+    await expect(created).toBeVisible()
+    const ticketId = (await created.innerText()).match(/#(\d+)/)?.[1]
+    expect(ticketId).toBeDefined()
+
+    await page.route('**/api/v1/jobs/classifier/status', (route) =>
+        route.fulfill({ json: { enabled: true } }),
+    )
+    await page.route(`**/api/v1/tickets/${ticketId}/category-suggestion/jobs`, (route) =>
+        route.fulfill({ status: 202, json: { id: jobId, state: 'queued' } }),
+    )
+    await page.route(`**/api/v1/jobs/${jobId}`, (route) =>
+        route.fulfill({ json: { id: jobId, state: 'succeeded' } }),
+    )
+    await page.route(`**/api/v1/jobs/${jobId}/category-suggestion`, (route) =>
+        route.fulfill({ json: { category: 'bug', model_version: 'queued-test-v1' } }),
+    )
+
+    await openTicket(page, title)
+    const category = page.getByLabel('Category', { exact: true })
+    await page.getByRole('button', { name: 'Suggest category' }).click()
+    await expect(category).toHaveValue('bug')
+    await expect(page.getByText('Suggested bug · queued-test-v1')).toBeVisible()
+
+    const stored = await page.request.get(`/api/v1/tickets/${ticketId}`)
+    expect(stored.ok()).toBeTruthy()
+    expect((await stored.json()).category).toBeNull()
+
+    await category.selectOption('question')
+    await page.getByRole('button', { name: 'Save changes' }).click()
+    await expect(page.getByText('Category: Not set → question')).toBeVisible()
+
+    await page.reload()
+    await openTicket(page, title)
+    await expect(category).toHaveValue('question')
+})

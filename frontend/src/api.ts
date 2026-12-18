@@ -121,7 +121,7 @@ export class ApiError extends Error {
     }
 }
 
-type DraftJobStatus = {
+type JobStatus = {
     id: number
     state: 'queued' | 'running' | 'succeeded' | 'failed'
 }
@@ -164,6 +164,31 @@ async function request<T>(
     }
 
     return response.json()
+}
+
+async function waitForJob<T>(
+    job: JobStatus,
+    result: 'reply-draft' | 'category-suggestion',
+    signal: AbortSignal,
+): Promise<T> {
+    const jobPath = `/jobs/${job.id}`
+    for (
+        let poll = 0;
+        poll < 120 && (job.state === 'queued' || job.state === 'running');
+        poll += 1
+    ) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 1000))
+        signal.throwIfAborted()
+        job = await request<JobStatus>(jobPath, 'GET', undefined, signal)
+    }
+
+    if (job.state === 'succeeded') {
+        return request<T>(`${jobPath}/${result}`, 'GET', undefined, signal)
+    }
+    if (job.state === 'failed') {
+        throw new Error(`Job #${job.id} failed. Ask an administrator to check it.`)
+    }
+    throw new Error(`Job #${job.id} is still ${job.state}.`)
 }
 
 export const api = {
@@ -217,11 +242,20 @@ export const api = {
             comment,
         ),
 
-    suggestTicketCategory: (ticketId: number) =>
-        request<CategorySuggestion>(
-            `/tickets/${ticketId}/category-suggestion`,
-            'POST',
-            ),
+    async suggestTicketCategory(
+        ticketId: number, signal: AbortSignal,
+    ): Promise<CategorySuggestion> {
+        const { enabled } = await request<{ enabled: boolean }>(
+            '/jobs/classifier/status', 'GET', undefined, signal,
+        )
+        const path = `/tickets/${ticketId}/category-suggestion`
+        if (!enabled) {
+            return request<CategorySuggestion>(path, 'POST', undefined, signal)
+        }
+
+        const job = await request<JobStatus>(`${path}/jobs`, 'POST', undefined, signal)
+        return waitForJob<CategorySuggestion>(job, 'category-suggestion', signal)
+        },
 
     searchTicketKnowledge: (ticketId: number, query: string, productVersion: string) =>
         request<KnowledgeHit[]>(`/tickets/${ticketId}/knowledge-search`, 'POST', {
@@ -243,27 +277,10 @@ export const api = {
             )
         }
 
-        let job = await request<DraftJobStatus>(
+        const job = await request<JobStatus>(
             `/tickets/${ticketId}/reply-draft/jobs`, 'POST', body, signal,
         )
-        const jobPath = `/jobs/${job.id}`
-        for (
-            let poll = 0;
-            poll < 120 && (job.state === 'queued' || job.state === 'running');
-            poll += 1
-        ) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, 1000))
-            signal.throwIfAborted()
-            job = await request<DraftJobStatus>(jobPath, 'GET', undefined, signal)
-        }
-
-        if (job.state === 'succeeded') {
-            return request<ReplyDraft>(`${jobPath}/reply-draft`, 'GET', undefined, signal)
-        }
-        if (job.state === 'failed') {
-            throw new Error(`Draft job #${job.id} failed. Ask an administrator to check it.`)
-        }
-        throw new Error(`Draft job #${job.id} is still ${job.state}.`)
+        return waitForJob<ReplyDraft>(job, 'reply-draft', signal)
     },
 
     updateTicket: (ticketId: number, update: TicketUpdate) =>
