@@ -121,16 +121,23 @@ export class ApiError extends Error {
     }
 }
 
+type DraftJobStatus = {
+    id: number
+    state: 'queued' | 'running' | 'succeeded' | 'failed'
+}
+
 async function request<T>(
     path: string,
     method = 'GET',
     body?: unknown,
+    signal?: AbortSignal,
 ): Promise<T> {
 
     const isFormData = body instanceof FormData
 
     const response = await fetch(`/api/v1${path}`, {
         method,
+        signal,
         credentials: 'same-origin',
         headers: body === undefined || isFormData
             ? undefined
@@ -223,12 +230,41 @@ export const api = {
             limit: 3,
                 }),
 
-    draftTicketReply: (ticketId: number, query: string, productVersion: string) =>
-        request<ReplyDraft>(`/tickets/${ticketId}/reply-draft`, 'POST', {
-            query,
-            product_version: productVersion,
-            limit: 3,
-                    }),
+    async draftTicketReply(
+        ticketId: number, query: string, productVersion: string, signal: AbortSignal,
+    ): Promise<ReplyDraft> {
+        const body = { query, product_version: productVersion, limit: 3 }
+        const { enabled } = await request<{ enabled: boolean }>(
+            '/jobs/drafts/status', 'GET', undefined, signal,
+        )
+        if (!enabled) {
+            return request<ReplyDraft>(
+                `/tickets/${ticketId}/reply-draft`, 'POST', body, signal,
+            )
+        }
+
+        let job = await request<DraftJobStatus>(
+            `/tickets/${ticketId}/reply-draft/jobs`, 'POST', body, signal,
+        )
+        const jobPath = `/jobs/${job.id}`
+        for (
+            let poll = 0;
+            poll < 120 && (job.state === 'queued' || job.state === 'running');
+            poll += 1
+        ) {
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 1000))
+            signal.throwIfAborted()
+            job = await request<DraftJobStatus>(jobPath, 'GET', undefined, signal)
+        }
+
+        if (job.state === 'succeeded') {
+            return request<ReplyDraft>(`${jobPath}/reply-draft`, 'GET', undefined, signal)
+        }
+        if (job.state === 'failed') {
+            throw new Error(`Draft job #${job.id} failed. Ask an administrator to check it.`)
+        }
+        throw new Error(`Draft job #${job.id} is still ${job.state}.`)
+    },
 
     updateTicket: (ticketId: number, update: TicketUpdate) =>
         request<Ticket>(

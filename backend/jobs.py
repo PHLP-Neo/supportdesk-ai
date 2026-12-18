@@ -122,3 +122,10 @@ def get_reply_draft_result(job_id: int, user: CurrentUser, db: Db):
         for chunk_id in source_ids
     )
     return ReplyDraft("draft", result["text"], citations)
+
+
+@router.get("/drafts/status")
+def draft_jobs_status(user: CurrentUser) -> dict[str, bool]:
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+    return {"enabled": settings.draft_jobs_enabled}

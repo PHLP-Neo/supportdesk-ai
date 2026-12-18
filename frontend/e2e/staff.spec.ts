@@ -314,3 +314,66 @@ test('staff can edit a cited reply draft without posting it', async ({ page }) =
     await openTicket(page, title)
     await expect(emptyConversation).toBeVisible()
 })
+
+test('staff can edit a cited reply draft returned by the job queue', async ({ page }) => {
+    const title = `E2E queued draft ${crypto.randomUUID()}`
+    const draftText = 'Raise HTTPException with status code 404.'
+    const jobId = 1001
+    let polls = 0
+
+    await signIn(page, 'agent.a@example.com')
+    await page.getByLabel('Title').fill(title)
+    await page.getByLabel('Description').fill('How do I return a 404 in FastAPI?')
+    await page.getByRole('button', { name: 'Create ticket' }).click()
+    await openTicket(page, title)
+
+    await page.route('**/api/v1/jobs/drafts/status', (route) =>
+        route.fulfill({ json: { enabled: true } }),
+    )
+    await page.route('**/api/v1/tickets/*/reply-draft/jobs', async (route) => {
+        expect(route.request().method()).toBe('POST')
+        expect(route.request().postDataJSON()).toEqual({
+            query: 'HTTPException',
+            product_version: 'fastapi-0124309',
+            limit: 3,
+        })
+        await route.fulfill({ status: 202, json: { id: jobId, state: 'queued' } })
+    })
+    await page.route(`**/api/v1/jobs/${jobId}`, (route) => {
+        polls += 1
+        return route.fulfill({
+            json: { id: jobId, state: polls === 1 ? 'running' : 'succeeded' },
+        })
+    })
+    await page.route(`**/api/v1/jobs/${jobId}/reply-draft`, (route) =>
+        route.fulfill({
+            json: {
+                status: 'draft',
+                text: draftText,
+                citations: [{
+                    publication_id: 1,
+                    revision_id: 2,
+                    chunk_id: 3,
+                    title: 'Handling errors',
+                    source_url: 'https://docs.example.invalid/handling-errors',
+                    ordinal: 0,
+                    passage: 'Raise HTTPException to return an HTTP error.',
+                    score: 0.1,
+                }],
+            },
+        }),
+    )
+
+    await page.getByLabel('Search phrase').fill('HTTPException')
+    await page.getByRole('button', { name: 'Draft reply' }).click()
+    await expect(page.getByRole('button', { name: 'Drafting…' })).toBeDisabled()
+
+    const editor = page.getByRole('textbox', { name: 'Editable reply draft' })
+    await expect(editor).toHaveValue(draftText)
+    expect(polls).toBe(2)
+    await expect(page.getByRole('link', { name: 'Handling errors' })).toBeVisible()
+    await editor.fill('Raise HTTPException when the item is missing.')
+    await expect(editor).toHaveValue('Raise HTTPException when the item is missing.')
+    await expect(page.getByRole('textbox', { name: 'Public reply' })).toHaveValue('')
+    await expect(page.getByText('No replies on this page.', { exact: true })).toBeVisible()
+})

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from './api'
 import type { KnowledgeHit, ReplyDraft } from './api'
@@ -17,6 +17,11 @@ export default function TicketKnowledgeSearch({ ticketId, onSessionExpired }: Pr
     const [generating, setGenerating] = useState(false)
     const [draft, setDraft] = useState<ReplyDraft | null>(null)
     const [draftText, setDraftText] = useState('')
+    const draftRequest = useRef<AbortController | null>(null)
+
+    useEffect(() => () => {
+        draftRequest.current?.abort()
+    }, [])
 
     async function handleSearch(event: FormEvent<HTMLFormElement>) {
         event.preventDefault()
@@ -45,18 +50,23 @@ export default function TicketKnowledgeSearch({ ticketId, onSessionExpired }: Pr
     }
 
     async function handleDraft() {
-        if (searching || generating || !query.trim() || !productVersion.trim()) return
+        if (searching || generating || !query.trim() || !productVersion.trim() || draftRequest.current) return
+
+        const controller = new AbortController()
+        draftRequest.current = controller
 
         setGenerating(true)
         setError('')
 
         try {
             const result = await api.draftTicketReply(
-                ticketId, query.trim(), productVersion.trim(),
+                ticketId, query.trim(), productVersion.trim(), controller.signal,
             )
+            if (controller.signal.aborted) return
             setDraft(result)
             setDraftText(result.text ?? '')
         } catch (requestError: unknown) {
+            if (controller.signal.aborted) return
             if (requestError instanceof ApiError && requestError.status === 401) {
                 onSessionExpired()
                 return
@@ -66,7 +76,8 @@ export default function TicketKnowledgeSearch({ ticketId, onSessionExpired }: Pr
                 ? requestError.message
                 : 'Unable to draft a reply.')
         } finally {
-            setGenerating(false)
+            draftRequest.current = null
+            if (!controller.signal.aborted) setGenerating(false)
         }
     }
 
