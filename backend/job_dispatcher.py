@@ -9,6 +9,8 @@ from backend.job_queue import (
     DRAFT_QUEUE,
     DRAFT_TASK,
     CLASSIFIER_TASK,
+    DOCUMENT_QUEUE,
+    DOCUMENT_TASK,
 )
 from backend.models import BackgroundJob
 from backend.database import engine
@@ -25,6 +27,10 @@ def dispatch_one(db: Session) -> int | None:
 
     if settings.classifier_jobs_enabled:
         routes["ticket.classify"] = (CLASSIFIER_TASK, DRAFT_QUEUE)
+
+    if settings.document_jobs_enabled:
+        routes["knowledge.ingest"] = (DOCUMENT_TASK, DOCUMENT_QUEUE)
+
     with db.begin():
         job = db.scalar(
             select(BackgroundJob)

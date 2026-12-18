@@ -4,13 +4,13 @@ import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.models import Ticket, BackgroundJob, User
+from backend.models import Ticket, BackgroundJob, User, KnowledgeDocument, KnowledgeDocumentRevision
 from backend.config import settings
 from backend.knowledge_ingest import store_document
 from backend.knowledge_publish import publish_knowledge
 from backend.knowledge_search import published_chunks
 from backend.retire_knowledge import retire_document
-from backend import draft_jobs, job_dispatcher, classifier_jobs
+from backend import draft_jobs, job_dispatcher, classifier_jobs, knowledge_jobs
 
 from pathlib import Path
 
@@ -888,3 +888,135 @@ def test_classifier_worker_stores_suggestion_without_updating_ticket(
     )
     assert updated.status_code == 200
     assert client.get(result_url).status_code == 409
+
+
+def test_document_import_jobs_require_admin_and_stage_only_the_request(
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+):
+    url = "/api/v1/knowledge/import/jobs"
+    headers = {"Origin": ORIGIN}
+    request = {
+        "product_version": "queued-test-v1",
+        "source_key": "errors.md",
+        "title": "Handling errors",
+        "source_url": "https://docs.example.invalid/errors.md",
+        "content": "Raise HTTPException when an item is missing.",
+    }
+
+    monkeypatch.setattr(settings, "document_jobs_enabled", False)
+    admin = ticket_accounts["admin"]
+    sign_in(client, admin)
+    assert client.post(url, headers=headers, json=request).status_code == 404
+
+    monkeypatch.setattr(settings, "document_jobs_enabled", True)
+    sign_in(client, ticket_accounts["agent"])
+    assert client.post(url, headers=headers, json=request).status_code == 403
+
+    sign_in(client, admin)
+    invalid = {**request, "content": "text\x00with a null character"}
+    assert client.post(url, headers=headers, json=invalid).status_code == 422
+
+    response = client.post(url, headers=headers, json=request)
+    assert response.status_code == 202
+    assert response.json()["ticket_id"] is None
+    assert response.json()["state"] == "queued"
+
+    with Session(bind=db_connection) as db:
+        job = db.get(BackgroundJob, response.json()["id"])
+        assert job.kind == "knowledge.ingest"
+        assert job.organisation_id == admin["organisation_id"]
+        assert job.requested_by_id == admin["id"]
+        assert job.ticket_id is None and job.ticket_version is None
+        assert job.payload == request
+        assert job.result is None
+        assert (
+            db.scalar(
+                select(KnowledgeDocument.id).where(
+                    KnowledgeDocument.organisation_id == admin["organisation_id"],
+                    KnowledgeDocument.product_version == request["product_version"],
+                )
+            )
+            is None
+        )
+
+
+def test_document_worker_stages_one_revision_until_publication(
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "document_jobs_enabled", True)
+    admin = ticket_accounts["admin"]
+    scope = {
+        "organisation_id": admin["organisation_id"],
+        "product_version": "worker-test-v1",
+    }
+    source_url = "https://docs.example.invalid/errors.md"
+    request = {
+        "product_version": scope["product_version"],
+        "source_key": "errors.md",
+        "title": "Handling errors",
+        "source_url": source_url,
+        "content": "Raise HTTPException when an item is missing.",
+    }
+
+    def make_session():
+        return Session(
+            bind=db_connection,
+            join_transaction_mode="create_savepoint",
+        )
+
+    published = []
+    monkeypatch.setattr(
+        job_dispatcher.celery_app,
+        "send_task",
+        lambda task, **options: published.append((task, options)),
+    )
+    monkeypatch.setattr(knowledge_jobs, "Session", lambda _engine: make_session())
+    sign_in(client, admin)
+
+    for expected_new_revision in (True, False):
+        response = client.post(
+            "/api/v1/knowledge/import/jobs",
+            headers={"Origin": ORIGIN},
+            json=request,
+        )
+        assert response.status_code == 202
+        job_id = response.json()["id"]
+
+        with make_session() as db:
+            assert job_dispatcher.dispatch_one(db) == job_id
+        assert published[-1] == (
+            "supportdesk.ingest_knowledge_document",
+            {"args": [job_id], "queue": "supportdesk.documents", "retry": False},
+        )
+
+        knowledge_jobs.ingest_knowledge_document_job.run(job_id)
+
+        with make_session() as db:
+            job = db.get(BackgroundJob, job_id)
+            assert job.state == "succeeded"
+            assert job.attempts == 1
+            assert job.result == {"new_revision": expected_new_revision}
+            assert "content" not in job.payload
+            assert published_chunks(db, **scope) == []
+
+    with make_session() as db, db.begin():
+        revisions = db.scalars(
+            select(KnowledgeDocumentRevision.id)
+            .join(KnowledgeDocument)
+            .where(
+                KnowledgeDocument.organisation_id == scope["organisation_id"],
+                KnowledgeDocument.product_version == scope["product_version"],
+            )
+        ).all()
+        assert len(revisions) == 1
+
+        publish_knowledge(db, **scope)
+        (hit,) = published_chunks(db, **scope)
+        assert hit.source_url == source_url
+        assert "HTTPException" in hit.passage

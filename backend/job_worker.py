@@ -44,7 +44,12 @@ def recover_expired_leases(db: Session) -> int:
             update(BackgroundJob)
             .where(
                 BackgroundJob.kind.in_(
-                    ("ticket.resolved", "ticket.reply_draft", "ticket.classify")
+                    (
+                        "ticket.resolved",
+                        "ticket.reply_draft",
+                        "ticket.classify",
+                        "knowledge.ingest",
+                    )
                 ),
                 BackgroundJob.state == "running",
                 BackgroundJob.lease_expires_at <= func.now(),

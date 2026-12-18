@@ -33,6 +33,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    document_jobs_enabled: bool = False
     visitor_demo_enabled: bool = False
     registration_enabled: bool = False
     classifier_model_path: Path | None = None

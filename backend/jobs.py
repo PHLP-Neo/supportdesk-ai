@@ -19,7 +19,7 @@ class JobStatus(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    ticket_id: int
+    ticket_id: int | None
     kind: str
     state: str
     attempts: int

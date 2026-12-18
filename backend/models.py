@@ -366,12 +366,18 @@ class BackgroundJob(Base):
             name="ck_background_job_state",
         ),
         CheckConstraint("attempts >= 0", name="ck_background_job_attempts"),
+        CheckConstraint(
+            "(kind LIKE 'ticket.%' AND ticket_id IS NOT NULL AND ticket_version IS NOT NULL) "
+            "OR (kind NOT LIKE 'ticket.%' AND ticket_id IS NULL "
+            "AND ticket_version IS NULL AND requested_by_id IS NOT NULL)",
+            name="ck_background_job_scope",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     organisation_id: Mapped[int]
-    ticket_id: Mapped[int]
-    ticket_version: Mapped[int]
+    ticket_id: Mapped[int | None] = mapped_column()
+    ticket_version: Mapped[int | None] = mapped_column()
     kind: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict] = mapped_column(JSONB)
     requested_by_id: Mapped[int | None] = mapped_column()
