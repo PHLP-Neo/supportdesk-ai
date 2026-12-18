@@ -1,11 +1,17 @@
 from dataclasses import dataclass, replace
 
-from sqlalchemy import text
+from pgvector.sqlalchemy import VECTOR
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from backend.config import settings
-from backend.knowledge_semantic import corpus_signature, index_path, rank_with_deadline
-
+from backend.knowledge_semantic import (
+    DIMENSIONS,
+    MODEL_NAME,
+    corpus_signature,
+    index_path,
+    rank_with_deadline,
+)
 
 @dataclass(frozen=True)
 class KnowledgeHit:
@@ -57,6 +63,20 @@ KEYWORD_SQL = text(f"""
     LIMIT :limit
 """)
 
+PGVECTOR_SQL = text(f"""
+    WITH query_vector AS (
+        SELECT CAST(:query_embedding AS vector({DIMENSIONS})) AS embedding
+    )
+    SELECT {HIT_COLUMNS}, 1 - (e.embedding <=> q.embedding) AS score
+    {PUBLICATION_JOINS}
+    JOIN knowledge_chunk_embeddings e
+      ON e.chunk_id = c.id AND e.model_key = :model_key
+    CROSS JOIN query_vector q
+    {PUBLICATION_SCOPE}
+    ORDER BY e.embedding <=> q.embedding, c.id
+    LIMIT :limit
+""").bindparams(bindparam("query_embedding", type_=VECTOR(DIMENSIONS)))
+
 PUBLISHED_CHUNKS_SQL = text(f"""
     SELECT {HIT_COLUMNS}, CAST(0.0 AS double precision) AS score
     {PUBLICATION_JOINS}
@@ -86,6 +106,30 @@ def _append_neighbours(ranked: list[KnowledgeHit], published: list[KnowledgeHit]
         and hit.chunk_id not in selected_ids
     ]
     return (ranked + sorted(neighbours, key=lambda hit: hit.ordinal))[:5]
+
+
+def search_pgvector(
+    db: Session,
+    *,
+    organisation_id: int,
+    product_version: str,
+    query_embedding: list[float],
+    limit: int = 5,
+) -> list[KnowledgeHit]:
+    if not 1 <= limit <= 20:
+        raise ValueError("Search limit must be between 1 and 20")
+
+    rows = db.execute(
+        PGVECTOR_SQL,
+        {
+            "organisation_id": organisation_id,
+            "product_version": product_version,
+            "query_embedding": query_embedding,
+            "model_key": MODEL_NAME,
+            "limit": limit,
+        },
+    ).mappings()
+    return [KnowledgeHit(**row) for row in rows]
 
 
 def search_knowledge(

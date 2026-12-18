@@ -2,8 +2,10 @@ from sqlalchemy.orm import Session
 
 from backend.knowledge_ingest import store_document
 from backend.knowledge_publish import publish_knowledge
-from backend.knowledge_search import search_knowledge
-
+from backend.knowledge_search import published_chunks, search_knowledge, search_pgvector
+from backend.knowledge_semantic import DIMENSIONS, MODEL_NAME
+from backend.models import KnowledgeChunkEmbedding
+from backend.retire_knowledge import retire_document
 
 def test_search_only_reads_the_current_publication_in_scope(
     db_connection,
@@ -168,3 +170,85 @@ def test_semantic_draft_appends_neighbours_without_reordering_search(
         at_boundary = search_knowledge(db, **query, include_neighbours=True)
         assert len(at_boundary) == 3
         assert len({hit.chunk_id for hit in at_boundary}) == 3
+
+
+def test_pgvector_reads_only_current_active_chunks_in_scope(
+    db_connection, ticket_accounts
+):
+    scope = {
+        "organisation_id": ticket_accounts["owner"]["organisation_id"],
+        "product_version": "v1",
+    }
+    source = {"source_key": "login.md", "title": "Login"}
+    old_url = "https://docs.example.invalid/old/login.md"
+    new_url = "https://docs.example.invalid/new/login.md"
+    vector = [1.0] + [0.0] * (DIMENSIONS - 1)
+
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        assert store_document(
+            db,
+            **scope,
+            **source,
+            source_url=old_url,
+            content=b"Reset your password from the login screen.",
+        )
+        first = publish_knowledge(db, **scope)
+        (old_chunk,) = published_chunks(db, **scope)
+        db.add(
+            KnowledgeChunkEmbedding(
+                chunk_id=old_chunk.chunk_id,
+                model_key=MODEL_NAME,
+                embedding=vector,
+            )
+        )
+        db.flush()
+
+        hits = search_pgvector(db, **scope, query_embedding=vector)
+        assert [(hit.publication_id, hit.source_url) for hit in hits] == [
+            (first.id, old_url)
+        ]
+
+        assert store_document(
+            db,
+            **scope,
+            **source,
+            source_url=new_url,
+            content=b"Reset your password from your account settings.",
+        )
+        second = publish_knowledge(db, **scope)
+        (new_chunk,) = published_chunks(db, **scope)
+        db.add(
+            KnowledgeChunkEmbedding(
+                chunk_id=new_chunk.chunk_id,
+                model_key=MODEL_NAME,
+                embedding=vector,
+            )
+        )
+        db.flush()
+
+        hits = search_pgvector(db, **scope, query_embedding=vector)
+        assert [(hit.publication_id, hit.source_url) for hit in hits] == [
+            (second.id, new_url)
+        ]
+        assert (
+            search_pgvector(
+                db,
+                **dict(scope, product_version="v2"),
+                query_embedding=vector,
+            )
+            == []
+        )
+        assert (
+            search_pgvector(
+                db,
+                **dict(
+                    scope,
+                    organisation_id=ticket_accounts["foreign_agent"]["organisation_id"],
+                ),
+                query_embedding=vector,
+            )
+            == []
+        )
+
+        assert retire_document(db, **scope, source_key="login.md")
+        assert search_pgvector(db, **scope, query_embedding=vector) == []
