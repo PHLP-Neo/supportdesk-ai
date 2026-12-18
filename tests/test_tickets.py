@@ -4,7 +4,7 @@ import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.models import Ticket
+from backend.models import Ticket, BackgroundJob
 from backend.config import settings
 from backend.knowledge_ingest import store_document
 from backend.knowledge_publish import publish_knowledge
@@ -516,3 +516,59 @@ def test_retired_knowledge_is_excluded_from_search_and_drafts(
     assert draft.status_code == 200
     assert draft.json()["status"] == "insufficient_evidence"
     assert draft.json()["citations"] == []
+
+
+def test_staff_can_queue_distinct_reply_drafts_for_the_same_ticket_version(
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+):
+    owner = ticket_accounts["owner"]
+    agent = ticket_accounts["agent"]
+    sign_in(client, owner)
+    ticket = make_ticket(client)
+    url = f"{TICKETS_URL}/{ticket['id']}/reply-draft/jobs"
+    headers = {"Origin": ORIGIN}
+    request = {"query": "HTTPException", "product_version": "v1"}
+
+    monkeypatch.setattr(settings, "draft_jobs_enabled", False)
+    sign_in(client, agent)
+    assert client.post(url, headers=headers, json=request).status_code == 404
+
+    monkeypatch.setattr(settings, "draft_jobs_enabled", True)
+    sign_in(client, owner)
+    assert client.post(url, headers=headers, json=request).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    assert client.post(url, headers=headers, json=request).status_code == 404
+
+    def unexpected_generation(*args, **kwargs):
+        pytest.fail("Queueing a draft called the model")
+
+    monkeypatch.setattr("backend.tickets.generate_draft_text", unexpected_generation)
+    sign_in(client, agent)
+
+    job_ids = []
+    for query in ("HTTPException", "missing item"):
+        response = client.post(url, headers=headers, json={**request, "query": query})
+        assert response.status_code == 202
+        job = response.json()
+        assert job["state"] == "queued"
+        assert job["attempts"] == 0
+        job_ids.append(job["id"])
+
+    assert len(set(job_ids)) == 2
+    with Session(bind=db_connection) as db:
+        jobs = [db.get(BackgroundJob, job_id) for job_id in job_ids]
+        assert [job.payload["query"] for job in jobs] == [
+            "HTTPException",
+            "missing item",
+        ]
+        for job in jobs:
+            assert job.ticket_id == ticket["id"]
+            assert job.ticket_version == ticket["version"]
+            assert job.organisation_id == owner["organisation_id"]
+            assert job.requested_by_id == agent["id"]
+            assert job.kind == "ticket.reply_draft"
+            assert job.result is None

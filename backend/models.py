@@ -346,11 +346,17 @@ class BackgroundJob(Base):
             name="fk_background_job_ticket_organisation",
             ondelete="CASCADE",
         ),
-        UniqueConstraint(
+        ForeignKeyConstraint(
+            ["organisation_id", "requested_by_id"],
+            ["users.organisation_id", "users.id"],
+            name="fk_background_job_requester_organisation",
+        ),
+        Index(
+            "uq_background_job_resolution_ticket_version",
             "ticket_id",
             "ticket_version",
-            "kind",
-            name="uq_background_job_ticket_version_kind",
+            unique=True,
+            postgresql_where=sql_text("kind = 'ticket.resolved'"),
         ),
         CheckConstraint(
             "state IN ('queued', 'running', 'succeeded', 'failed')",
@@ -365,6 +371,8 @@ class BackgroundJob(Base):
     ticket_version: Mapped[int]
     kind: Mapped[str] = mapped_column(String(64))
     payload: Mapped[dict] = mapped_column(JSONB)
+    requested_by_id: Mapped[int | None] = mapped_column()
+    result: Mapped[dict | None] = mapped_column(JSONB)
     state: Mapped[str] = mapped_column(String(16), server_default="queued")
     attempts: Mapped[int] = mapped_column(server_default="0")
     manual_retries: Mapped[int] = mapped_column(server_default="0")

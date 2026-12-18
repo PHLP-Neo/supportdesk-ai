@@ -21,6 +21,7 @@ from backend.reply_draft import (
     draft_reply,
     generate_draft_text,
 )
+from backend.jobs import JobStatus
 
 from sqlalchemy.orm import Session
 
@@ -526,6 +527,40 @@ def search_ticket_knowledge(
         query=request.query,
         limit=request.limit,
     )
+
+
+@router.post(
+    "/{ticket_id}/reply-draft/jobs",
+    response_model=JobStatus,
+    status_code=202,
+)
+def queue_ticket_reply_draft(
+    ticket_id: int,
+    request: TicketKnowledgeSearchRequest,
+    user: CurrentUser,
+    db: Db,
+):
+    if not settings.draft_jobs_enabled:
+        raise HTTPException(status_code=404, detail="Draft jobs unavailable")
+
+    ticket = get_visible_ticket(ticket_id, user, db)
+    if user.role not in {"agent", "admin"}:
+        raise HTTPException(status_code=403, detail="Staff access required")
+
+    job = BackgroundJob(
+        organisation_id=ticket.organisation_id,
+        ticket_id=ticket.id,
+        ticket_version=ticket.version,
+        kind="ticket.reply_draft",
+        requested_by_id=user.id,
+        payload=request.model_dump(),
+    )
+    db.add(job)
+    db.flush()
+
+    response = JobStatus.model_validate(job)
+    db.commit()
+    return response
 
 
 @router.post(
