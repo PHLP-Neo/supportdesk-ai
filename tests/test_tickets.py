@@ -10,7 +10,7 @@ from backend.knowledge_ingest import store_document
 from backend.knowledge_publish import publish_knowledge
 from backend.knowledge_search import published_chunks
 from backend.retire_knowledge import retire_document
-from backend import draft_jobs, job_dispatcher
+from backend import draft_jobs, job_dispatcher, classifier_jobs
 
 from pathlib import Path
 
@@ -805,6 +805,67 @@ def test_staff_can_queue_classification_without_changing_the_ticket(
         assert job.ticket_id == ticket["id"]
         assert job.ticket_version == ticket["version"]
         assert job.result is None
+
+        stored = db.get(Ticket, ticket["id"])
+        assert stored.category == ticket["category"]
+        assert stored.version == ticket["version"]
+
+
+def test_classifier_worker_stores_suggestion_without_updating_ticket(
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "classifier_jobs_enabled", True)
+    monkeypatch.setattr(
+        settings, "classifier_model_path", Path("test-classifier.joblib")
+    )
+
+    def make_session():
+        return Session(
+            bind=db_connection,
+            join_transaction_mode="create_savepoint",
+        )
+
+    sign_in(client, ticket_accounts["owner"])
+    ticket = make_ticket(client)
+    sign_in(client, ticket_accounts["agent"])
+    response = client.post(
+        f"{TICKETS_URL}/{ticket['id']}/category-suggestion/jobs",
+        headers={"Origin": ORIGIN},
+    )
+    assert response.status_code == 202
+    job_id = response.json()["id"]
+
+    published = []
+    monkeypatch.setattr(
+        job_dispatcher.celery_app,
+        "send_task",
+        lambda task, **options: published.append((task, options)),
+    )
+    with make_session() as db:
+        assert job_dispatcher.dispatch_one(db) == job_id
+    assert published == [
+        (
+            "supportdesk.classify_ticket",
+            {"args": [job_id], "queue": "supportdesk.ai", "retry": False},
+        )
+    ]
+
+    monkeypatch.setattr(classifier_jobs, "Session", lambda _engine: make_session())
+    monkeypatch.setattr(
+        classifier_jobs,
+        "suggest_category",
+        lambda path, title, description: ("bug", "test-model-v1"),
+    )
+    classifier_jobs.classify_ticket_job.run(job_id)
+
+    with make_session() as db:
+        job = db.get(BackgroundJob, job_id)
+        assert job.state == "succeeded"
+        assert job.attempts == 1
+        assert job.result == {"category": "bug", "model_version": "test-model-v1"}
 
         stored = db.get(Ticket, ticket["id"])
         assert stored.category == ticket["category"]

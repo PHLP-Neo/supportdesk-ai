@@ -3,7 +3,13 @@ from datetime import timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.job_queue import RESOLUTION_TASK, celery_app, DRAFT_QUEUE, DRAFT_TASK
+from backend.job_queue import (
+    RESOLUTION_TASK,
+    celery_app,
+    DRAFT_QUEUE,
+    DRAFT_TASK,
+    CLASSIFIER_TASK,
+)
 from backend.models import BackgroundJob
 from backend.database import engine
 from backend.job_worker import recover_expired_leases
@@ -16,6 +22,9 @@ def dispatch_one(db: Session) -> int | None:
     routes = {"ticket.resolved": (RESOLUTION_TASK, "supportdesk.webhooks")}
     if settings.draft_jobs_enabled:
         routes["ticket.reply_draft"] = (DRAFT_TASK, DRAFT_QUEUE)
+
+    if settings.classifier_jobs_enabled:
+        routes["ticket.classify"] = (CLASSIFIER_TASK, DRAFT_QUEUE)
     with db.begin():
         job = db.scalar(
             select(BackgroundJob)

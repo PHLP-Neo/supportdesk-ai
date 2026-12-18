@@ -5,7 +5,7 @@ from random import uniform
 from sqlalchemy import func, update, case, select, null
 from sqlalchemy.orm import Session
 
-from backend.models import BackgroundJob
+from backend.models import BackgroundJob, Ticket, User
 
 JOB_LEASE = timedelta(minutes=2)
 MAX_ATTEMPTS = 3
@@ -43,7 +43,9 @@ def recover_expired_leases(db: Session) -> int:
         result = db.execute(
             update(BackgroundJob)
             .where(
-                BackgroundJob.kind.in_(("ticket.resolved", "ticket.reply_draft")),
+                BackgroundJob.kind.in_(
+                    ("ticket.resolved", "ticket.reply_draft", "ticket.classify")
+                ),
                 BackgroundJob.state == "running",
                 BackgroundJob.lease_expires_at <= func.now(),
             )
@@ -129,3 +131,27 @@ def fail_job(
             job.state = "failed"
 
         return True
+
+
+def load_staff_ticket_job(db: Session, job_id: int, token: str):
+    return db.execute(
+        select(
+            Ticket.title,
+            Ticket.description,
+            BackgroundJob.organisation_id,
+            BackgroundJob.payload,
+        )
+        .select_from(BackgroundJob)
+        .join(Ticket, Ticket.id == BackgroundJob.ticket_id)
+        .join(User, User.id == BackgroundJob.requested_by_id)
+        .where(
+            BackgroundJob.id == job_id,
+            BackgroundJob.state == "running",
+            BackgroundJob.lease_token == token,
+            BackgroundJob.lease_expires_at > func.now(),
+            Ticket.organisation_id == BackgroundJob.organisation_id,
+            Ticket.version == BackgroundJob.ticket_version,
+            User.organisation_id == BackgroundJob.organisation_id,
+            User.role.in_(("agent", "admin")),
+        )
+    ).one_or_none()

@@ -1,12 +1,10 @@
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.config import settings
 from backend.database import engine
 from backend.job_queue import DRAFT_TASK, celery_app
-from backend.job_worker import claim_job, complete_job, fail_job
+from backend.job_worker import claim_job, complete_job, fail_job, load_staff_ticket_job
 from backend.knowledge_search import search_knowledge
-from backend.models import BackgroundJob, Ticket, User
 from backend.reply_draft import (
     DraftProviderUnavailable,
     InvalidDraftResponse,
@@ -28,26 +26,7 @@ def generate_reply_draft_job(job_id: int) -> None:
             return
 
         with db.begin():
-            context = db.execute(
-                select(
-                    Ticket.title,
-                    Ticket.description,
-                    BackgroundJob.organisation_id,
-                    BackgroundJob.payload,
-                )
-                .select_from(BackgroundJob)
-                .join(Ticket, Ticket.id == BackgroundJob.ticket_id)
-                .join(User, User.id == BackgroundJob.requested_by_id)
-                .where(
-                    BackgroundJob.id == job_id,
-                    BackgroundJob.lease_token == token,
-                    BackgroundJob.lease_expires_at > func.now(),
-                    Ticket.organisation_id == BackgroundJob.organisation_id,
-                    Ticket.version == BackgroundJob.ticket_version,
-                    User.organisation_id == BackgroundJob.organisation_id,
-                    User.role.in_(("agent", "admin")),
-                )
-            ).one_or_none()
+            context = load_staff_ticket_job(db, job_id, token)
 
             if context is not None:
                 title, description, organisation_id, payload = context
