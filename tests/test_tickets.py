@@ -442,8 +442,12 @@ def test_ticket_reply_draft_uses_published_evidence_without_posting(
     assert client.get(ticket_url).json() == ticket
     assert client.get(f"{ticket_url}/comments").json() == before_comments.json()
 
+
 def test_retired_knowledge_is_excluded_from_search_and_drafts(
-    client, ticket_accounts, db_connection, monkeypatch,
+    client,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
 ):
     scope = {
         "organisation_id": ticket_accounts["owner"]["organisation_id"],
@@ -453,15 +457,20 @@ def test_retired_knowledge_is_excluded_from_search_and_drafts(
     active_url = "https://docs.example.invalid/billing.md"
 
     with Session(
-        bind=db_connection, join_transaction_mode="create_savepoint",
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
     ) as db, db.begin():
         for key, url, content in (
             ("legacy.md", removed_url, b"Legacy export instructions."),
             ("billing.md", active_url, b"Billing invoices are available in settings."),
         ):
             assert store_document(
-                db, **scope, source_key=key, title=key,
-                source_url=url, content=content,
+                db,
+                **scope,
+                source_key=key,
+                title=key,
+                source_url=url,
+                content=content,
             )
         publication_id = publish_knowledge(db, **scope).id
 
@@ -473,7 +482,8 @@ def test_retired_knowledge_is_excluded_from_search_and_drafts(
 
     def search(query):
         response = client.post(
-            f"{base}/knowledge-search", headers=headers,
+            f"{base}/knowledge-search",
+            headers=headers,
             json={"query": query, "product_version": "v1"},
         )
         assert response.status_code == 200
@@ -482,7 +492,8 @@ def test_retired_knowledge_is_excluded_from_search_and_drafts(
     assert [hit["source_url"] for hit in search("legacy")] == [removed_url]
 
     with Session(
-        bind=db_connection, join_transaction_mode="create_savepoint",
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
     ) as db, db.begin():
         assert retire_document(db, **scope, source_key="legacy.md")
         assert not retire_document(db, **scope, source_key="legacy.md")
@@ -498,7 +509,8 @@ def test_retired_knowledge_is_excluded_from_search_and_drafts(
 
     monkeypatch.setattr("backend.tickets.generate_draft_text", unexpected_generation)
     draft = client.post(
-        f"{base}/reply-draft", headers=headers,
+        f"{base}/reply-draft",
+        headers=headers,
         json={"query": "legacy", "product_version": "v1"},
     )
     assert draft.status_code == 200

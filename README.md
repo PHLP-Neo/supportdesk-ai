@@ -1,6 +1,6 @@
 # SupportDesk AI
 
-[Live application](https://supportdesk.phlpneo.com) · [API documentation](https://supportdesk.phlpneo.com/docs) · [Application CI](https://github.com/PHLP-Neo/supportdesk-ai/actions) · [Deployment runbook](docs/deployment.md)
+[Live application](https://supportdesk.phlpneo.com) · [API documentation](https://supportdesk.phlpneo.com/docs) · [Application CI](https://github.com/PHLP-Neo/supportdesk-ai/actions) · [Deployment runbook](docs/deployment.md) · [Release notes](docs/release-v0.5.0.md)
 
 SupportDesk is a support ticket application for multiple organisations. Customers can report a problem, follow its progress and read public replies. Agents can assign work, change priority and leave internal notes that customers cannot read.
 
