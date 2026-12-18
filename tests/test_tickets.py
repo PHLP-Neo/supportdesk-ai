@@ -873,7 +873,9 @@ def test_classifier_worker_stores_suggestion_without_updating_ticket(
     result_url = f"/api/v1/jobs/{job_id}/category-suggestion"
     response = client.get(result_url)
     assert response.status_code == 200
-    assert response.json() == {"category": "bug", "model_version": "test-model-v1"}
+    assert response.json() == {
+        "category": "bug", "model_version": "test-model-v1", "job_id": job_id,
+    }
 
     sign_in(client, ticket_accounts["foreign_agent"])
     assert client.get(result_url).status_code == 404

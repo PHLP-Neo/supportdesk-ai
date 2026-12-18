@@ -401,7 +401,7 @@ test('staff can review and override a queued category suggestion before saving',
         route.fulfill({ json: { id: jobId, state: 'succeeded' } }),
     )
     await page.route(`**/api/v1/jobs/${jobId}/category-suggestion`, (route) =>
-        route.fulfill({ json: { category: 'bug', model_version: 'queued-test-v1' } }),
+        route.fulfill({ json: { category: 'bug', model_version: 'queued-test-v1', job_id: jobId }, }),
     )
 
     await openTicket(page, title)
@@ -413,6 +413,21 @@ test('staff can review and override a queued category suggestion before saving',
     const stored = await page.request.get(`/api/v1/tickets/${ticketId}`)
     expect(stored.ok()).toBeTruthy()
     expect((await stored.json()).category).toBeNull()
+
+    await page.route(`**/api/v1/tickets/${ticketId}`, async (route) => {
+        if (route.request().method() !== 'PATCH') {
+            await route.continue()
+            return
+        }
+
+        const update = route.request().postDataJSON()
+        expect(update.category).toBe('question')
+        expect(update.classification_job_id).toBe(jobId)
+
+        // The mocked job ID only exists in this browser test.
+        delete update.classification_job_id
+        await route.continue({ postData: JSON.stringify(update) })
+    })
 
     await category.selectOption('question')
     await page.getByRole('button', { name: 'Save changes' }).click()

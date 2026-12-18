@@ -33,6 +33,10 @@ class CategorySuggestionResponse(BaseModel):
     model_version: str
 
 
+class QueuedCategorySuggestionResponse(CategorySuggestionResponse):
+    job_id: int
+
+
 @router.get("/{job_id}", response_model=JobStatus)
 def get_job_status(job_id: int, user: CurrentUser, db: Db):
     if user.role not in {"agent", "admin"}:
@@ -143,7 +147,10 @@ def classifier_jobs_status(user: CurrentUser) -> dict[str, bool]:
     return {"enabled": settings.classifier_jobs_enabled}
 
 
-@router.get("/{job_id}/category-suggestion", response_model=CategorySuggestionResponse)
+@router.get(
+    "/{job_id}/category-suggestion",
+    response_model=QueuedCategorySuggestionResponse,
+)
 def get_category_suggestion_result(job_id: int, user: CurrentUser, db: Db):
     if not settings.classifier_jobs_enabled:
         raise HTTPException(status_code=404, detail="Classifier jobs unavailable")
@@ -170,4 +177,4 @@ def get_category_suggestion_result(job_id: int, user: CurrentUser, db: Db):
             status_code=409,
             detail="Ticket changed. Request a new category suggestion.",
         )
-    return job.result
+    return QueuedCategorySuggestionResponse(job_id=job.id, **job.result)

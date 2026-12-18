@@ -330,6 +330,9 @@ class TicketAuditEvent(Base):
     version_after: Mapped[int] = mapped_column()
 
     changes: Mapped[dict] = mapped_column(JSONB)
+    classification_feedback: Mapped[dict | None] = mapped_column(
+        JSONB(none_as_null=True)
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

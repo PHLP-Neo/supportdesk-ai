@@ -135,8 +135,10 @@ export default function TicketEditor({
         : Number(assignedTo)
 
     const categoryValue = category === '' ? null : category
+    const classificationJobId = suggestion?.job_id
 
-    const unchanged = assignedToId === ticket.assigned_to_id
+    const unchanged = classificationJobId === undefined
+        && assignedToId === ticket.assigned_to_id
         && priority === ticket.priority
         && categoryValue === ticket.category
         && status === ticket.status
@@ -200,8 +202,11 @@ export default function TicketEditor({
                 update.priority = priority
             }
 
-            if (categoryValue !== ticket.category) {
+            if (categoryValue !== ticket.category || classificationJobId !== undefined) {
                 update.category = categoryValue
+            }
+            if (classificationJobId !== undefined) {
+                update.classification_job_id = classificationJobId
             }
 
             if (status !== ticket.status) {

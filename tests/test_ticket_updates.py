@@ -903,3 +903,84 @@ def test_admin_can_retry_failed_job_without_creating_a_new_job(
             assert job.attempts == 1
             assert job.manual_retries == 1
             assert job.payload == {"status": "resolved"}
+
+
+@pytest.mark.parametrize(
+    "initial,selected,outcome",
+    [
+        (None, "bug", "accepted"),
+        (None, "question", "overridden"),
+        ("bug", "bug", "accepted"),
+    ],
+)
+def test_ticket_update_records_classifier_feedback(
+    client,
+    editable_ticket,
+    ticket_accounts,
+    db_connection,
+    initial,
+    selected,
+    outcome,
+):
+    ticket_id = editable_ticket["id"]
+    version = editable_ticket["version"]
+
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db, db.begin():
+        ticket = db.get(Ticket, ticket_id)
+        ticket.category = initial
+        job = BackgroundJob(
+            organisation_id=ticket.organisation_id,
+            ticket_id=ticket_id,
+            ticket_version=version,
+            kind="ticket.classify",
+            requested_by_id=ticket_accounts["agent"]["id"],
+            payload={},
+            state="succeeded",
+            attempts=1,
+            result={"category": "bug", "model_version": "test-v1"},
+        )
+        db.add(job)
+        db.flush()
+        job_id = job.id
+
+    url = f"/api/v1/tickets/{ticket_id}"
+    headers = {"Origin": ORIGIN}
+    update = {
+        "version": version,
+        "category": selected,
+        "classification_job_id": job_id,
+    }
+    response = client.patch(url, headers=headers, json=update)
+    assert response.status_code == 200
+    assert response.json()["category"] == selected
+    assert response.json()["version"] == version + 1
+
+    stale = client.patch(
+        url,
+        headers=headers,
+        json={**update, "version": version + 1},
+    )
+    assert stale.status_code == 409
+
+    with Session(bind=db_connection) as db:
+        audit = db.scalars(
+            select(TicketAuditEvent).where(TicketAuditEvent.ticket_id == ticket_id)
+        ).one()
+        assert audit.classification_feedback == {
+            "job_id": job_id,
+            "model_version": "test-v1",
+            "suggested_category": "bug",
+            "selected_category": selected,
+            "outcome": outcome,
+        }
+        if initial == selected:
+            assert audit.changes == {}
+
+    sign_in(client, ticket_accounts["owner"])
+    history = client.get(f"{url}/history")
+    assert history.status_code == 200
+    (entry,) = history.json()
+    assert "classification_feedback" not in entry

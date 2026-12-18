@@ -105,11 +105,16 @@ class TicketUpdate(BaseModel):
 
     category: Literal["bug", "feature", "question", "documentation"] | None = None
 
+    classification_job_id: int | None = Field(default=None, gt=0)
+
     status: Literal["open", "in_progress", "resolved"] | None = None
 
     @model_validator(mode="after")
     def validate_update(self) -> Self:
-        changed_fields = self.model_fields_set - {"version"}
+        changed_fields = self.model_fields_set - {"version", "classification_job_id"}
+
+        if self.classification_job_id is not None and "category" not in changed_fields:
+            raise ValueError("Provide a category when recording classifier feedback")
 
         if not changed_fields:
             raise ValueError("Provide at least one field to update")
@@ -299,8 +304,37 @@ def update_ticket(
             detail="Ticket changed. Reload it before updating.",
         )
 
-    updates = payload.model_dump(exclude_unset=True)
-    updates.pop("version")
+    updates = payload.model_dump(
+            exclude_unset=True,
+            exclude={"version", "classification_job_id"},
+        )
+
+    classification_feedback = None
+    if payload.classification_job_id is not None:
+        job = db.scalar(
+            select(BackgroundJob).where(
+                BackgroundJob.id == payload.classification_job_id,
+                BackgroundJob.organisation_id == ticket.organisation_id,
+                BackgroundJob.ticket_id == ticket.id,
+                BackgroundJob.ticket_version == payload.version,
+                BackgroundJob.requested_by_id == user.id,
+                BackgroundJob.kind == "ticket.classify",
+                BackgroundJob.state == "succeeded",
+            )
+        )
+        if job is None or job.result is None:
+            raise HTTPException(
+                status_code=409, detail="Category suggestion is unavailable"
+            )
+
+        suggested = job.result["category"]
+        classification_feedback = {
+            "job_id": job.id,
+            "model_version": job.result["model_version"],
+            "suggested_category": suggested,
+            "selected_category": payload.category,
+            "outcome": "accepted" if suggested == payload.category else "overridden",
+        }
 
     new_status = updates.get("status", ticket.status)
 
@@ -339,7 +373,7 @@ def update_ticket(
                 "after": value,
             }
 
-    if not changes:
+    if not changes and classification_feedback is None:
         raise HTTPException(
             status_code=422,
             detail="No ticket fields would change",
@@ -377,6 +411,7 @@ def update_ticket(
                 version_before=payload.version,
                 version_after=payload.version + 1,
                 changes=changes,
+                classification_feedback=classification_feedback,
             )
         )
 

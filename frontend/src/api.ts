@@ -11,6 +11,7 @@ export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent'
 export type CategorySuggestion = {
     category: TicketCategory
     model_version: string
+    job_id?: number
 }
 
 export type KnowledgeHit = {
@@ -90,6 +91,7 @@ export type TicketUpdate = {
     priority?: TicketPriority
     category?: TicketCategory | null
     status?: TicketStatus
+    classification_job_id?: number
 }
 
 export type TicketAssignee = {
