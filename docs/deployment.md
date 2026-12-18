@@ -1,12 +1,21 @@
 # SupportDesk AI deployment runbook
 
-Last updated: 14 December 2026 (Asia/Shanghai).
+Last updated: 18 December 2026 (Asia/Shanghai).
 
 ## Current status
 
-**v0.3.0 went live on 14 December 2026** at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com). The release uses commit `d749ad7b4e933b035999168984cb72e1ce67e94a`, verified by [Application CI #62](https://github.com/PHLP-Neo/supportdesk-ai/actions/runs/49254148081).
+The latest verified hosted release is **v0.5.0**. Its deployment checks covered the release frontend, public health, and attachment download. Subsequent hybrid retrieval work was verified locally.
+
+### Local pgvector and hybrid retrieval readiness (18 December 2026)
+
+- Tested PostgreSQL 17 with pgvector 1.0.0 using image digest `sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061`. Restored a logical copy of `supportdesk_e2e` into a disposable container and preserved current snapshot 5 with 30 revisions and 178 chunks. A fresh database reached migration `7b177b31017d` and `alembic check` found no schema drift. Repeated embedding imports kept 178 rows.
+- At commit `2ec5bfb`, 277 backend tests passed. Local staff search and synchronous and queued drafts used the real offline query encoder and stubbed generation. The queued smoke invoked the worker function directly. An unpublished version returned no passages and its draft request did not call the provider. Scoped regression tests also covered other organisations, superseded publications, and retired sources.
+- The staff API evaluation saved 75 retrieval records across 25 development cases. Exact evidence hit@5 on the 23 answerable cases was 1/23 for full-question keyword search, 19/23 for pgvector, and 21/23 for hybrid. Median API latencies were 64.8, 58.3, and 131.4 ms respectively with the model preloaded. The unpublished-version control returned zero results in all three modes. The unsupported-topic control returned five candidates in both vector modes. Draft abstention on that case remains to be scored.
+- Hybrid retrieval is opt-in. The hosted v0.5.0 release is the current deployment record. Before a hybrid rollout, rehearse the pinned image and migration against a restored copy of the live database, then check cold startup, warm response times, memory and swap on the VM. Local Windows model load took 24.59 s and warm encoding took 0.02 s. Keep the existing keyword fallback available during rollout.
 
 ### v0.3.0 visitor demo deployment
+
+**v0.3.0 went live on 14 December 2026** at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com). The release uses commit `d749ad7b4e933b035999168984cb72e1ce67e94a`, verified by [Application CI #62](https://github.com/PHLP-Neo/supportdesk-ai/actions/runs/49254148081).
 
 1. Build the Linux amd64 API image and frontend archive from the same committed source. Verify the SHA-256 manifest before loading the image on the VM.
 2. Take a fresh PostgreSQL dump and verify the off-host copy. Rehearse migration `606fa552fb97` to `ed63a9d7efba` on a restored database. The rehearsal preserved 2 organisations, 6 users, 4 tickets and 1 attachment record. All existing organisations retained a null demo expiry.
