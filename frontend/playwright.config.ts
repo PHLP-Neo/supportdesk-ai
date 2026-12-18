@@ -23,6 +23,7 @@ export default defineConfig({
             env: {
                 POSTGRES_DB: 'supportdesk_e2e',
                 VISITOR_DEMO_ENABLED: 'true',
+                DOCUMENT_JOBS_ENABLED: 'true',
                 ALLOWED_ORIGINS: '["http://127.0.0.1:5174"]',
                 SESSION_COOKIE_SECURE: 'false',
                 STORAGE_ENDPOINT: 'http://127.0.0.1:8334',

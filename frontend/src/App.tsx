@@ -4,6 +4,7 @@ import type { User } from './api'
 import './App.css'
 import Tickets from './Tickets'
 import Onboarding from './Onboarding'
+import KnowledgeAdmin from './KnowledgeAdmin'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error
@@ -162,6 +163,9 @@ export default function App() {
           >
             {busy ? 'Signing out…' : 'Sign out'}
           </button>
+          {user.role === 'admin' && !user.is_demo && (
+            <KnowledgeAdmin key={user.id} onSessionExpired={handleSessionExpired} />
+          )}
           <Tickets
             key={user.id}
             role={user.role}

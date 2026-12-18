@@ -6,6 +6,7 @@ from backend.config import settings
 from backend.jobs import JobStatus
 from backend.knowledge_ingest import MAX_DOCUMENT_BYTES
 from backend.models import BackgroundJob, Organisation
+from backend.knowledge_publish import publish_knowledge
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["knowledge"])
 
@@ -58,3 +59,50 @@ def queue_knowledge_import(request: KnowledgeImportRequest, user: CurrentUser, d
     response = JobStatus.model_validate(job)
     db.commit()
     return response
+
+
+class KnowledgePublicationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    product_version: str = Field(min_length=1, max_length=100)
+
+
+class KnowledgePublicationResponse(BaseModel):
+    publication_id: int
+    product_version: str
+
+
+@router.post(
+    "/publications", response_model=KnowledgePublicationResponse, status_code=201
+)
+def publish_organisation_knowledge(
+    request: KnowledgePublicationRequest, user: CurrentUser, db: Db
+):
+    if not settings.document_jobs_enabled:
+        raise HTTPException(status_code=404, detail="Document jobs unavailable")
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    try:
+        publication = publish_knowledge(
+            db,
+            organisation_id=user.organisation_id,
+            product_version=request.product_version,
+        )
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+    response = KnowledgePublicationResponse(
+        publication_id=publication.id,
+        product_version=request.product_version,
+    )
+    db.commit()
+    return response
+
+
+@router.get("/status")
+def knowledge_jobs_status(user: CurrentUser) -> dict[str, bool]:
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return {"enabled": settings.document_jobs_enabled}

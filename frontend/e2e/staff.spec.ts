@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 async function signIn(page: Page, email: string) {
     await page.goto('/')
@@ -436,4 +438,62 @@ test('staff can review and override a queued category suggestion before saving',
     await page.reload()
     await openTicket(page, title)
     await expect(category).toHaveValue('question')
+})
+
+test('admin can stage and publish a searchable document', async ({ page }) => {
+    const version = `e2e-publish-${crypto.randomUUID()}`
+    const title = `E2E export ticket ${crypto.randomUUID()}`
+    await signIn(page, 'admin.a@example.com')
+
+    const admin = page.getByRole('region', { name: 'Knowledge administration' })
+    await admin.getByLabel('Product version').fill(version)
+    await admin.getByLabel('Source key').fill('export.md')
+    await admin.getByLabel('Document title').fill('Export recovery')
+    await admin.getByLabel('Source URL').fill('https://docs.example.invalid/export.md')
+    await admin.getByLabel('Document text')
+        .fill('If a CSV export times out, retry with a smaller date range.')
+
+    const queued = page.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/knowledge/import/jobs')
+        && response.request().method() === 'POST',
+    )
+    await admin.getByRole('button', { name: 'Stage document' }).click()
+    const response = await queued
+    expect(response.status()).toBe(202)
+    const { id: jobId } = await response.json()
+
+    // Execute the real task against the test database without starting a broker in CI.
+    execFileSync('python', [
+        '-c',
+        'import sys; from backend.database import engine; '
+        + 'assert engine.url.database == "supportdesk_e2e"; '
+        + 'from backend.knowledge_jobs import ingest_knowledge_document_job; '
+        + 'ingest_knowledge_document_job.run(int(sys.argv[1]))',
+        String(jobId),
+    ], {
+        cwd: fileURLToPath(new URL('../../', import.meta.url)),
+        env: {
+            ...process.env,
+            POSTGRES_DB: 'supportdesk_e2e',
+            DOCUMENT_JOBS_ENABLED: 'true',
+        },
+        timeout: 10_000,
+    })
+
+    await expect(admin.getByRole('status')).toContainText(`Import job #${jobId} completed`)
+    await page.getByLabel('Title', { exact: true }).fill(title)
+    await page.getByLabel('Description', { exact: true }).fill('How can I finish a CSV export?')
+    await page.getByRole('button', { name: 'Create ticket' }).click()
+    await openTicket(page, title)
+
+    const search = page.getByRole('region', { name: 'Knowledge search' })
+    await search.getByLabel('Product version').fill(version)
+    await search.getByLabel('Search phrase').fill('smaller date range')
+    await search.getByRole('button', { name: 'Search knowledge' }).click()
+    await expect(search.getByText('No published passages matched this search.')).toBeVisible()
+
+    await admin.getByRole('button', { name: 'Publish version' }).click()
+    await expect(admin.getByRole('status')).toContainText('Published snapshot #')
+    await search.getByRole('button', { name: 'Search knowledge' }).click()
+    await expect(search.getByRole('link', { name: 'Export recovery' })).toBeVisible()
 })

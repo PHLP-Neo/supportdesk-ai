@@ -1016,7 +1016,23 @@ def test_document_worker_stages_one_revision_until_publication(
         ).all()
         assert len(revisions) == 1
 
-        publish_knowledge(db, **scope)
+    publish_url = "/api/v1/knowledge/publications"
+    body = {"product_version": request["product_version"]}
+    headers = {"Origin": ORIGIN}
+
+    sign_in(client, ticket_accounts["agent"])
+    assert client.post(publish_url, headers=headers, json=body).status_code == 403
+
+    sign_in(client, ticket_accounts["foreign_admin"])
+    assert client.post(publish_url, headers=headers, json=body).status_code == 409
+
+    sign_in(client, admin)
+    response = client.post(publish_url, headers=headers, json=body)
+    assert response.status_code == 201
+    publication_id = response.json()["publication_id"]
+
+    with make_session() as db:
         (hit,) = published_chunks(db, **scope)
+        assert hit.publication_id == publication_id
         assert hit.source_url == source_url
         assert "HTTPException" in hit.passage

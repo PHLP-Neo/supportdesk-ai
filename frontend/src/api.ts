@@ -168,11 +168,7 @@ async function request<T>(
     return response.json()
 }
 
-async function waitForJob<T>(
-    job: JobStatus,
-    result: 'reply-draft' | 'category-suggestion',
-    signal: AbortSignal,
-): Promise<T> {
+async function waitForJob(job: JobStatus, signal: AbortSignal): Promise<void> {
     const jobPath = `/jobs/${job.id}`
     for (
         let poll = 0;
@@ -184,17 +180,38 @@ async function waitForJob<T>(
         job = await request<JobStatus>(jobPath, 'GET', undefined, signal)
     }
 
-    if (job.state === 'succeeded') {
-        return request<T>(`${jobPath}/${result}`, 'GET', undefined, signal)
-    }
+    if (job.state === 'succeeded') return
     if (job.state === 'failed') {
         throw new Error(`Job #${job.id} failed. Ask an administrator to check it.`)
     }
     throw new Error(`Job #${job.id} is still ${job.state}.`)
 }
 
+type KnowledgeImportRequest = {
+    product_version: string
+    source_key: string
+    title: string
+    source_url: string
+    content: string
+}
+
 export const api = {
     me: () => request<User>('/auth/me'),
+
+    knowledgeJobsStatus: (signal: AbortSignal) =>
+        request<{ enabled: boolean }>('/knowledge/status', 'GET', undefined, signal),
+
+    async importKnowledgeDocument(body: KnowledgeImportRequest, signal: AbortSignal) {
+        const job = await request<JobStatus>('/knowledge/import/jobs', 'POST', body, signal)
+        await waitForJob(job, signal)
+        return job.id
+    },
+
+    publishKnowledge: (productVersion: string, signal: AbortSignal) =>
+        request<{ publication_id: number; product_version: string }>(
+            '/knowledge/publications', 'POST',
+            { product_version: productVersion }, signal,
+        ),
 
     demoStatus: () => request<{ enabled: boolean }>('/demo/status'),
 
@@ -256,7 +273,10 @@ export const api = {
         }
 
         const job = await request<JobStatus>(`${path}/jobs`, 'POST', undefined, signal)
-        return waitForJob<CategorySuggestion>(job, 'category-suggestion', signal)
+        await waitForJob(job, signal)
+        return request<CategorySuggestion>(
+            `/jobs/${job.id}/category-suggestion`, 'GET', undefined, signal,
+        )
         },
 
     searchTicketKnowledge: (ticketId: number, query: string, productVersion: string) =>
@@ -282,7 +302,10 @@ export const api = {
         const job = await request<JobStatus>(
             `/tickets/${ticketId}/reply-draft/jobs`, 'POST', body, signal,
         )
-        return waitForJob<ReplyDraft>(job, 'reply-draft', signal)
+        await waitForJob(job, signal)
+        return request<ReplyDraft>(
+            `/jobs/${job.id}/reply-draft`, 'GET', undefined, signal,
+        )
     },
 
     updateTicket: (ticketId: number, update: TicketUpdate) =>
