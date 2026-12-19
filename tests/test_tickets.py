@@ -211,6 +211,70 @@ def test_listing_has_stable_pagination_and_validates_bounds(client, test_account
     assert client.get(TICKETS_URL, params={"offset": -1}).status_code == 422
 
 
+def test_ticket_filters_apply_before_pagination_and_keep_visibility(
+    client,
+    ticket_accounts,
+    db_connection,
+):
+    owner = ticket_accounts["owner"]
+    agent = ticket_accounts["agent"]
+
+    sign_in(client, owner)
+    target = make_ticket(client, "Original issue")
+    wildcard_decoy = make_ticket(client, "ERRX42 issue")
+    priority_decoy = make_ticket(client, "ERR_42 low priority")
+
+    sign_in(client, ticket_accounts["other_customer"])
+    colleague = make_ticket(client, "ERR_42 colleague issue")
+
+    sign_in(client, ticket_accounts["foreign_customer"])
+    foreign = make_ticket(client, "ERR_42 foreign issue")
+
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        for ticket in (target, wildcard_decoy, priority_decoy, colleague, foreign):
+            row = db.get(Ticket, ticket["id"])
+            row.status = "in_progress"
+            row.priority = "low" if ticket == priority_decoy else "high"
+            row.category = "bug"
+            if ticket != foreign:
+                row.assigned_to_id = agent["id"]
+        db.get(Ticket, target["id"]).description = "Export failed with ERR_42."
+        db.commit()
+
+    filters = {
+        "q": "err_42",
+        "status": "in_progress",
+        "priority": "high",
+        "category": "bug",
+    }
+
+    sign_in(client, agent)
+    filtered = client.get(TICKETS_URL, params=filters).raise_for_status().json()
+    assert {row["id"] for row in filtered} == {target["id"], colleague["id"]}
+
+    assigned = {**filters, "assigned_to_id": agent["id"], "limit": 1}
+    first_page = client.get(TICKETS_URL, params=assigned).raise_for_status().json()
+    second_page = (
+        client.get(TICKETS_URL, params={**assigned, "offset": 1})
+        .raise_for_status()
+        .json()
+    )
+    assert [row["id"] for row in first_page + second_page] == [
+        colleague["id"],
+        target["id"],
+    ]
+
+    other_assignee = {**filters, "assigned_to_id": ticket_accounts["admin"]["id"]}
+    assert client.get(
+        TICKETS_URL, params=other_assignee
+    ).raise_for_status().json() == []
+
+    sign_in(client, owner)
+    own = client.get(TICKETS_URL, params=filters).raise_for_status().json()
+    assert [row["id"] for row in own] == [target["id"]]
+    assert client.get(TICKETS_URL, params={"status": "invalid"}).status_code == 422
+
+
 @pytest.mark.parametrize("origin", [None, "https://attacker.example"])
 def test_ticket_creation_requires_trusted_origin(client, test_account, origin):
     sign_in(client, test_account)

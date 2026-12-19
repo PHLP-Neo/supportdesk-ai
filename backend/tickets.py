@@ -8,7 +8,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, update, or_
 from backend.auth import CurrentUser, Db
 from backend.models import Comment, Ticket, TicketAuditEvent, User, BackgroundJob
 from backend.config import settings
@@ -27,6 +27,9 @@ from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/api/v1/tickets", tags=["tickets"])
 
+TicketStatus = Literal["open", "in_progress", "resolved"]
+TicketPriority = Literal["low", "normal", "high", "urgent"]
+TicketCategory = Literal["bug", "feature", "question", "documentation"]
 
 STATUS_TRANSITIONS = {
     "open": {"in_progress"},
@@ -101,13 +104,13 @@ class TicketUpdate(BaseModel):
 
     assigned_to_id: int | None = Field(default=None, gt=0)
 
-    priority: Literal["low", "normal", "high", "urgent"] | None = None
+    priority: TicketPriority | None = None
 
-    category: Literal["bug", "feature", "question", "documentation"] | None = None
+    category: TicketCategory | None = None
 
     classification_job_id: int | None = Field(default=None, gt=0)
 
-    status: Literal["open", "in_progress", "resolved"] | None = None
+    status: TicketStatus | None = None
 
     @model_validator(mode="after")
     def validate_update(self) -> Self:
@@ -199,14 +202,35 @@ def list_tickets(
     db: Db,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    status: TicketStatus | None = None,
+    priority: TicketPriority | None = None,
+    category: TicketCategory | None = None,
+    assigned_to_id: Annotated[int | None, Query(gt=0)] = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
 ):
+    statement = visible_tickets(user)
+
+    if status is not None:
+        statement = statement.where(Ticket.status == status)
+    if priority is not None:
+        statement = statement.where(Ticket.priority == priority)
+    if category is not None:
+        statement = statement.where(Ticket.category == category)
+    if assigned_to_id is not None:
+        statement = statement.where(Ticket.assigned_to_id == assigned_to_id)
+    if q and (term := q.strip()):
+        statement = statement.where(
+            or_(
+                Ticket.title.icontains(term, autoescape=True),
+                Ticket.description.icontains(term, autoescape=True),
+            )
+        )
+
     statement = (
-        visible_tickets(user)
-        .order_by(Ticket.created_at.desc(), Ticket.id.desc())
+        statement.order_by(Ticket.created_at.desc(), Ticket.id.desc())
         .offset(offset)
         .limit(limit)
     )
-
     return db.scalars(statement).all()
 
 
