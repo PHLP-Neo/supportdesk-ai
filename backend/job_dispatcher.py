@@ -1,4 +1,6 @@
 from datetime import timedelta
+from argparse import ArgumentParser
+from time import sleep
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -20,7 +22,7 @@ from backend.config import settings
 DISPATCH_INTERVAL = timedelta(seconds=60)
 
 
-def dispatch_one(db: Session) -> int | None:
+def dispatch_one(db: Session, *, kind: str | None = None) -> int | None:
     routes = {"ticket.resolved": (RESOLUTION_TASK, "supportdesk.webhooks")}
     if settings.draft_jobs_enabled:
         routes["ticket.reply_draft"] = (DRAFT_TASK, DRAFT_QUEUE)
@@ -30,6 +32,11 @@ def dispatch_one(db: Session) -> int | None:
 
     if settings.document_jobs_enabled:
         routes["knowledge.ingest"] = (DOCUMENT_TASK, DOCUMENT_QUEUE)
+
+    if kind is not None:
+        if kind not in routes:
+            return None
+        routes = {kind: routes[kind]}
 
     with db.begin():
         job = db.scalar(
@@ -60,15 +67,40 @@ def dispatch_one(db: Session) -> int | None:
     return job_id
 
 
-def dispatch_batch(db: Session, limit: int = 100) -> tuple[int, int]:
-    recovered = recover_expired_leases(db)
+def dispatch_batch(
+    db: Session, limit: int = 100, *, kind: str | None = None
+) -> tuple[int, int]:
+    if kind == "ticket.classify" and not settings.classifier_jobs_enabled:
+        return 0, 0
+
+    recovered = recover_expired_leases(db, kind=kind)
     published = 0
-    while published < limit and dispatch_one(db) is not None:
+    while published < limit and dispatch_one(db, kind=kind) is not None:
         published += 1
     return recovered, published
 
 
 if __name__ == "__main__":
-    with Session(engine) as db:
-        recovered, published = dispatch_batch(db)
-    print(f"Expired leases recovered: {recovered}; jobs published: {published}")
+    parser = ArgumentParser()
+    parser.add_argument("--classifier-only", action="store_true")
+    parser.add_argument("--watch", action="store_true")
+    args = parser.parse_args()
+
+    kind = "ticket.classify" if args.classifier_only else None
+    if args.classifier_only and not settings.classifier_jobs_enabled:
+        parser.error("--classifier-only requires CLASSIFIER_JOBS_ENABLED=true")
+
+    while True:
+        with Session(engine) as db:
+            recovered, published = dispatch_batch(
+                db, limit=1 if args.classifier_only else 100, kind=kind
+            )
+
+        if recovered or published or not args.watch:
+            print(
+                f"Expired leases recovered: {recovered}; jobs published: {published}",
+                flush=True,
+            )
+        if not args.watch:
+            break
+        sleep(2)

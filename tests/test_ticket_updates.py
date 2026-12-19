@@ -675,6 +675,71 @@ def test_resolution_job_can_only_be_claimed_once(editable_ticket, db_connection)
             assert job.lease_expires_at is None
 
 
+def test_classifier_only_dispatch_leaves_other_jobs_untouched(
+    editable_ticket,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+):
+    monkeypatch.setattr(job_dispatcher.settings, "classifier_jobs_enabled", True)
+    monkeypatch.setattr(job_dispatcher.settings, "draft_jobs_enabled", True)
+    published = []
+
+    def record_task(task, *, args, queue, retry):
+        published.append((task, args, queue, retry))
+
+    monkeypatch.setattr(job_dispatcher.celery_app, "send_task", record_task)
+
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        with db.begin():
+            ticket = db.get(Ticket, editable_ticket["id"])
+            classifier, webhook, draft = [
+                BackgroundJob(
+                    organisation_id=ticket.organisation_id,
+                    ticket_id=ticket.id,
+                    ticket_version=ticket.version,
+                    requested_by_id=ticket_accounts["agent"]["id"],
+                    kind=kind,
+                    state=state,
+                    attempts=1 if state == "running" else 0,
+                    lease_token="expired-worker" if state == "running" else None,
+                    payload={},
+                )
+                for kind, state in (
+                    ("ticket.classify", "running"),
+                    ("ticket.resolved", "running"),
+                    ("ticket.reply_draft", "queued"),
+                )
+            ]
+            db.add_all([classifier, webhook, draft])
+            db.flush()
+            classifier.lease_expires_at = classifier.created_at
+            webhook.lease_expires_at = webhook.created_at
+            classifier_id, webhook_id, draft_id = (classifier.id, webhook.id, draft.id)
+
+        assert job_dispatcher.dispatch_batch(db, kind="ticket.classify") == (1, 1)
+        assert published == [
+            (
+                job_dispatcher.CLASSIFIER_TASK,
+                [classifier_id],
+                job_dispatcher.DRAFT_QUEUE,
+                False,
+            )
+        ]
+
+        with db.begin():
+            classifier = db.get(BackgroundJob, classifier_id)
+            webhook = db.get(BackgroundJob, webhook_id)
+            draft = db.get(BackgroundJob, draft_id)
+            assert classifier.state == "queued"
+            assert classifier.lease_token is None
+            assert webhook.state == "running"
+            assert webhook.lease_token == "expired-worker"
+            assert webhook.lease_expires_at is not None
+            assert draft.state == "queued"
+            assert draft.attempts == 0
+
+
 def test_dispatch_batch_does_not_publish_exhausted_job(
     editable_ticket,
     db_connection,

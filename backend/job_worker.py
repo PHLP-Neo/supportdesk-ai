@@ -38,19 +38,22 @@ def claim_job(
         )
 
 
-def recover_expired_leases(db: Session) -> int:
+def recover_expired_leases(db: Session, *, kind: str | None = None) -> int:
+    kinds = (
+        (kind,)
+        if kind is not None
+        else (
+            "ticket.resolved",
+            "ticket.reply_draft",
+            "ticket.classify",
+            "knowledge.ingest",
+        )
+    )
     with db.begin():
         result = db.execute(
             update(BackgroundJob)
             .where(
-                BackgroundJob.kind.in_(
-                    (
-                        "ticket.resolved",
-                        "ticket.reply_draft",
-                        "ticket.classify",
-                        "knowledge.ingest",
-                    )
-                ),
+                BackgroundJob.kind.in_(kinds),
                 BackgroundJob.state == "running",
                 BackgroundJob.lease_expires_at <= func.now(),
             )
