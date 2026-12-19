@@ -234,6 +234,16 @@ def list_tickets(
     return db.scalars(statement).all()
 
 
+@router.get("/assignees", response_model=list[TicketAssigneeResponse])
+def list_organisation_ticket_assignees(
+    user: CurrentUser,
+    db: Db,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    return eligible_ticket_assignees(user, db, offset=offset, limit=limit)
+
+
 @router.get("/{ticket_id}", response_model=TicketResponse)
 def get_ticket(
     ticket_id: Annotated[int, Path(gt=0)],
@@ -502,6 +512,16 @@ def list_ticket_assignees(
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
     get_visible_ticket(ticket_id, user, db)
+    return eligible_ticket_assignees(user, db, offset=offset, limit=limit)
+
+
+def eligible_ticket_assignees(
+    user: User,
+    db: Session,
+    *,
+    offset: int,
+    limit: int,
+) -> list[User]:
 
     if user.role not in {"agent", "admin"}:
         raise HTTPException(

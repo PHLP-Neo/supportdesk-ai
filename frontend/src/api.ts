@@ -39,6 +39,14 @@ export type TicketCategory =
 
 export type TicketStatus = 'open' | 'in_progress' | 'resolved'
 
+export type TicketFilters = {
+    q?: string
+    status?: TicketStatus
+    priority?: TicketPriority
+    category?: TicketCategory
+    assigned_to_id?: number
+}
+
 export type Ticket = {
     id: number
     organisation_id: number
@@ -240,8 +248,23 @@ export const api = {
 
     logout: () => request<void>('/auth/logout', 'POST'),
 
-    listTickets: (offset = 0, limit = 20) =>
-        request<Ticket[]>(`/tickets?offset=${offset}&limit=${limit}`),
+    listTickets: (offset = 0, limit = 20, filters: TicketFilters = {}) => {
+        const params = new URLSearchParams({
+            offset: String(offset),
+            limit: String(limit),
+        })
+        for (const [key, value] of Object.entries(filters)) {
+            if (value !== undefined && value !== '') {
+                params.set(key, String(value))
+            }
+        }
+        return request<Ticket[]>(`/tickets?${params}`)
+    },
+
+    listOrganisationTicketAssignees: (offset = 0, limit = 20) =>
+        request<TicketAssignee[]>(
+            `/tickets/assignees?offset=${offset}&limit=${limit}`,
+        ),
 
     getTicket: (ticketId: number) =>
         request<Ticket>(`/tickets/${ticketId}`),
@@ -354,4 +377,4 @@ export const api = {
         attachmentId: number,
     ) =>
         `/api/v1/tickets/${ticketId}/attachments/${attachmentId}/download`,
-  }
+}

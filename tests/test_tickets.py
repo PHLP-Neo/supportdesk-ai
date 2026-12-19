@@ -1100,3 +1100,28 @@ def test_document_worker_stages_one_revision_until_publication(
         assert hit.publication_id == publication_id
         assert hit.source_url == source_url
         assert "HTTPException" in hit.passage
+
+
+def test_organisation_ticket_assignees_are_staff_only_and_scoped(
+    client, ticket_accounts
+):
+    url = f"{TICKETS_URL}/assignees"
+
+    sign_in(client, ticket_accounts["owner"])
+    assert client.get(url).status_code == 403
+
+    sign_in(client, ticket_accounts["admin"])
+    assert client.get(url).raise_for_status().json() == [
+        {
+            "id": ticket_accounts["agent"]["id"],
+            "email": ticket_accounts["agent"]["email"],
+        }
+    ]
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    assert client.get(url).raise_for_status().json() == [
+        {
+            "id": ticket_accounts["foreign_agent"]["id"],
+            "email": ticket_accounts["foreign_agent"]["email"],
+        }
+    ]

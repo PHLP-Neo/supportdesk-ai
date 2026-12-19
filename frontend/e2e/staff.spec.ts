@@ -497,3 +497,75 @@ test('admin can stage and publish a searchable document', async ({ page }) => {
     await search.getByRole('button', { name: 'Search knowledge' }).click()
     await expect(search.getByRole('link', { name: 'Export recovery' })).toBeVisible()
 })
+
+test('staff filters tickets, resets pagination, and clears filters', async ({ page }) => {
+    await signIn(page, 'agent.a@example.com')
+    const headers = { Origin: new URL(page.url()).origin }
+    const marker = `filter-${crypto.randomUUID()}`
+
+    async function createTicket(title: string, description: string) {
+        const response = await page.request.post('/api/v1/tickets', {
+            headers,
+            data: { title, description },
+        })
+        expect(response.status()).toBe(201)
+        return response.json()
+    }
+
+    const directory = await page.request.get('/api/v1/tickets/assignees')
+    expect(directory.ok()).toBeTruthy()
+    const agents = await directory.json() as { id: number, email: string }[]
+    const agent = agents.find(({ email }) => email === 'agent.a@example.com')
+    if (!agent) throw new Error('Expected the seeded agent in the assignee directory')
+
+    const target = await createTicket('Filter target ticket', marker)
+    const updated = await page.request.patch(`/api/v1/tickets/${target.id}`, {
+        headers,
+        data: {
+            version: target.version,
+            status: 'in_progress',
+            priority: 'high',
+            category: 'bug',
+            assigned_to_id: agent.id,
+        },
+    })
+    expect(updated.ok()).toBeTruthy()
+
+    for (let index = 1; index <= 20; index += 1) {
+        await createTicket(`Filter pagination decoy ${index}`, 'Unrelated ticket')
+    }
+
+    const pages = page.getByRole('navigation', { name: 'Ticket pages' })
+    const form = page.getByRole('form', { name: 'Filter tickets' })
+    await page.getByRole('button', { name: 'Refresh tickets' }).click()
+    await pages.getByRole('button', { name: 'Next', exact: true }).click()
+    await expect(pages.getByText('Page 2', { exact: true })).toBeVisible()
+
+    await form.getByLabel('Search tickets').fill(marker)
+    await form.getByRole('combobox', { name: 'Status', exact: true }).selectOption('in_progress')
+    await form.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('high')
+    await form.getByRole('combobox', { name: 'Category', exact: true }).selectOption('bug')
+    await form.getByRole('combobox', { name: 'Assignee', exact: true }).selectOption(String(agent.id))
+    await form.getByRole('button', { name: 'Apply filters' }).click()
+
+    await expect(pages.getByText('Page 1', { exact: true })).toBeVisible()
+    const matchingTicket = page.getByRole('listitem').filter({ hasText: 'Filter target ticket' })
+    await expect(matchingTicket).toHaveCount(1)
+    await expect(page.getByText('Filter pagination decoy 20')).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Refresh tickets' }).click()
+    await expect(matchingTicket).toBeVisible()
+    await expect(page.getByText('Filter pagination decoy 20')).toHaveCount(0)
+
+    await form.getByLabel('Search tickets').fill(`no-match-${marker}`)
+    await form.getByRole('button', { name: 'Apply filters' }).click()
+    await expect(page.getByText('No tickets match these filters.')).toBeVisible()
+
+    await form.getByRole('button', { name: 'Clear filters' }).click()
+    await expect(form.getByLabel('Search tickets')).toHaveValue('')
+    await expect(
+        form.getByRole('combobox', { name: 'Assignee', exact: true }),
+    ).toHaveValue('')
+    await expect(pages.getByText('Page 1', { exact: true })).toBeVisible()
+    await expect(page.getByText('Filter pagination decoy 20')).toBeVisible()
+})
