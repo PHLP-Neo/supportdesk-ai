@@ -1,6 +1,7 @@
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, func
 from dataclasses import replace
@@ -35,6 +36,31 @@ class CategorySuggestionResponse(BaseModel):
 
 class QueuedCategorySuggestionResponse(CategorySuggestionResponse):
     job_id: int
+
+
+@router.get("", response_model=list[JobStatus])
+def list_jobs(
+    user: CurrentUser,
+    db: Db,
+    state: Literal["queued", "running", "succeeded", "failed"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    statement = select(BackgroundJob).where(
+        BackgroundJob.organisation_id == user.organisation_id
+    )
+    if state is not None:
+        statement = statement.where(BackgroundJob.state == state)
+
+    statement = (
+        statement.order_by(BackgroundJob.created_at.desc(), BackgroundJob.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return db.scalars(statement).all()
 
 
 @router.get("/{job_id}", response_model=JobStatus)

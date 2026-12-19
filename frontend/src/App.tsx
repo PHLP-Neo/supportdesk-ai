@@ -5,6 +5,7 @@ import './App.css'
 import Tickets from './Tickets'
 import Onboarding from './Onboarding'
 import KnowledgeAdmin from './KnowledgeAdmin'
+import JobAdmin from './JobAdmin'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error
@@ -164,7 +165,10 @@ export default function App() {
             {busy ? 'Signing out…' : 'Sign out'}
           </button>
           {user.role === 'admin' && !user.is_demo && (
-            <KnowledgeAdmin key={user.id} onSessionExpired={handleSessionExpired} />
+            <>
+              <KnowledgeAdmin key={user.id} onSessionExpired={handleSessionExpired} />
+              <JobAdmin key={`jobs-${user.id}`} onSessionExpired={handleSessionExpired} />
+            </>
           )}
           <Tickets
             key={user.id}

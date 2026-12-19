@@ -571,3 +571,56 @@ test('staff filters tickets, resets pagination, and clears filters', async ({ pa
     await expect(pages.getByText('Page 1', { exact: true })).toBeVisible()
     await expect(page.getByText('Filter pagination decoy 20')).toBeVisible()
 })
+
+
+test('admin filters failed jobs and queues a retry', async ({ page }) => {
+    const failedJob = {
+        id: 72,
+        ticket_id: 3,
+        kind: 'ticket.resolved',
+        state: 'failed',
+        attempts: 3,
+        manual_retries: 0,
+        error_code: 'webhook_http_503',
+        created_at: '2026-12-19T08:30:00Z',
+    }
+    const queuedJob = {
+        ...failedJob,
+        state: 'queued',
+        attempts: 0,
+        manual_retries: 1,
+        error_code: null,
+    }
+    let job = failedJob
+    let retryCalls = 0
+
+    await page.route((url) => url.pathname === '/api/v1/jobs', (route) => {
+        const state = new URL(route.request().url()).searchParams.get('state')
+        return route.fulfill({ json: !state || state === job.state ? [job] : [] })
+    })
+    await page.route('**/api/v1/jobs/72/retry', async (route) => {
+        expect(route.request().method()).toBe('POST')
+        retryCalls += 1
+        job = queuedJob
+        await route.fulfill({ status: 202, json: job })
+    })
+
+    await signIn(page, 'admin.a@example.com')
+
+    const dashboard = page.getByRole('region', { name: 'Background jobs' })
+    const row = dashboard.getByRole('row').filter({
+        has: page.getByRole('rowheader', { name: '#72', exact: true }),
+    })
+
+    await dashboard.getByLabel('Job status').selectOption('failed')
+    await expect(row).toContainText('webhook_http_503')
+    await row.getByRole('button', { name: 'Retry', exact: true }).click()
+
+    await expect(dashboard.getByText('Job #72 queued for retry.')).toBeVisible()
+    await expect(dashboard.getByText('No jobs match this filter.')).toBeVisible()
+    expect(retryCalls).toBe(1)
+
+    await dashboard.getByLabel('Job status').selectOption('queued')
+    await expect(row.getByRole('cell', { name: 'queued', exact: true })).toBeVisible()
+    await expect(row.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+})

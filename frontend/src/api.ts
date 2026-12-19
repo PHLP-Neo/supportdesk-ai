@@ -136,6 +136,15 @@ type JobStatus = {
     state: 'queued' | 'running' | 'succeeded' | 'failed'
 }
 
+export type AdminJob = JobStatus & {
+    ticket_id: number | null
+    kind: string
+    attempts: number
+    manual_retries: number
+    error_code: string | null
+    created_at: string
+}
+
 async function request<T>(
     path: string,
     method = 'GET',
@@ -205,6 +214,25 @@ type KnowledgeImportRequest = {
 
 export const api = {
     me: () => request<User>('/auth/me'),
+
+    listJobs(
+        state: AdminJob['state'] | '',
+        limit: number,
+        offset: number,
+        signal?: AbortSignal,
+    ) {
+        const params = new URLSearchParams({
+            limit: String(limit),
+            offset: String(offset),
+        })
+        if (state) {
+            params.set('state', state)
+        }
+        return request<AdminJob[]>(`/jobs?${params}`, 'GET', undefined, signal)
+    },
+
+    retryJob: (jobId: number, signal?: AbortSignal) =>
+        request<AdminJob>(`/jobs/${jobId}/retry`, 'POST', undefined, signal),
 
     knowledgeJobsStatus: (signal: AbortSignal) =>
         request<{ enabled: boolean }>('/knowledge/status', 'GET', undefined, signal),

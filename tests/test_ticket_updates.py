@@ -847,6 +847,70 @@ def test_job_status_is_visible_only_to_staff_in_the_same_organisation(
     assert client.get(job_url).status_code == 401
 
 
+def test_admin_lists_only_own_jobs_with_state_filter_and_pagination(
+    client,
+    editable_ticket,
+    ticket_accounts,
+    db_connection,
+):
+    sign_in(client, ticket_accounts["foreign_customer"])
+    response = client.post(
+        "/api/v1/tickets",
+        headers={"Origin": ORIGIN},
+        json={"title": "Foreign job ticket", "description": "Job list scope check"},
+    )
+    assert response.status_code == 201
+    foreign_ticket_id = response.json()["id"]
+
+    with Session(
+        bind=db_connection, join_transaction_mode="create_savepoint"
+    ) as db, db.begin():
+        own_ticket = db.get(Ticket, editable_ticket["id"])
+        foreign_ticket = db.get(Ticket, foreign_ticket_id)
+        jobs = [
+            BackgroundJob(
+                organisation_id=ticket.organisation_id,
+                ticket_id=ticket.id,
+                ticket_version=ticket.version,
+                kind=kind,
+                state=state,
+                payload={},
+            )
+            for ticket, kind, state in (
+                (own_ticket, "ticket.resolved", "failed"),
+                (own_ticket, "ticket.classify", "queued"),
+                (foreign_ticket, "ticket.resolved", "failed"),
+            )
+        ]
+        db.add_all(jobs)
+        db.flush()
+        failed_id, queued_id, foreign_id = [job.id for job in jobs]
+
+    url = "/api/v1/jobs"
+    for account in ("owner", "agent"):
+        sign_in(client, ticket_accounts[account])
+        assert client.get(url).status_code == 403
+
+    sign_in(client, ticket_accounts["admin"])
+    response = client.get(url)
+    assert response.status_code == 200
+    assert [job["id"] for job in response.json()] == [queued_id, failed_id]
+    assert all("payload" not in job and "result" not in job for job in response.json())
+
+    response = client.get(url, params={"state": "failed"})
+    assert response.status_code == 200
+    assert [job["id"] for job in response.json()] == [failed_id]
+
+    response = client.get(url, params={"limit": 1, "offset": 1})
+    assert response.status_code == 200
+    assert [job["id"] for job in response.json()] == [failed_id]
+
+    sign_in(client, ticket_accounts["foreign_admin"])
+    response = client.get(url)
+    assert response.status_code == 200
+    assert [job["id"] for job in response.json()] == [foreign_id]
+
+
 def test_admin_can_retry_failed_job_without_creating_a_new_job(
     client,
     editable_ticket,
