@@ -1,0 +1,12 @@
+ARG BASE_IMAGE=supportdesk-ai:dev
+FROM ${BASE_IMAGE}
+
+USER root
+RUN python -m pip install --no-cache-dir \
+    scikit-learn==1.9.1 \
+    joblib==1.6.0
+
+USER appuser
+ENV CLASSIFIER_MODEL_PATH=/models/classifier.joblib
+
+CMD ["python", "-m", "celery", "-A", "backend.job_queue:celery_app", "worker", "--loglevel=INFO", "--concurrency=1", "--queues=supportdesk.ai"]

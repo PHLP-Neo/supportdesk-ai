@@ -3,3 +3,4 @@
 data/raw/
 .env
 data/models/
+data/load-results

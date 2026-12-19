@@ -1,10 +1,28 @@
 # SupportDesk AI deployment runbook
 
-Last updated: 18 December 2026 (Asia/Shanghai).
+Last updated: 19 December 2026 (Asia/Shanghai).
 
 ## Current status
 
-The latest verified hosted release is **v0.5.0**. Its deployment checks covered the release frontend, public health, and attachment download. Subsequent hybrid retrieval work was verified locally.
+The latest verified hosted release is **v0.5.0**. Its deployment checks covered the release frontend, public health, and attachment download. Local release-candidate checks cover the job dashboard, classifier worker, knowledge retrieval and drafting, and recovery from paired database and attachment backups. Production cutover for the candidate is pending.
+
+### Admin background jobs dashboard (19 December 2026)
+
+Verified locally at 17:16 Asia/Shanghai on commit `e68a666`. Administrators can list and filter jobs within their organisation and retry failed jobs. Backend tests covered role and organisation boundaries, filtering, pagination, and retry. Playwright verified that a retried job moves from Failed to Queued using controlled job responses. The full local regression passed with 280 backend tests, 18 Playwright tests, and a clean frontend build and lint run.
+
+### GCP 10-user benchmark (19 December 2026)
+
+Completed at 07:33 UTC. Three five-minute measurement windows on a regenerated 10,000-ticket fixture recorded 8,854 requests and zero failures. Throughput was 9.83–9.84 req/s, read p95 was 19.98–20.74 ms, and public comment p95 was 20.47–20.82 ms. Raw evidence was copied to Cloud Shell before both temporary VMs were stopped.
+
+### Classifier evaluation and agent correction (19 December 2026)
+
+The frozen TF-IDF + LinearSVC candidate scored 0.6263 macro-F1 on 142,320 official held-out issues, compared with 0.5503 for logistic regression and 0.1722 for the majority baseline. Excluding 896 rows that shared an ID or normalized text with the training or development sample gave a macro-F1 of 0.6262. Question recall was 25.6% and documentation recall was 35.0%.
+
+At 19:46 Asia/Shanghai, the local agent workflow verified that a queued suggestion left the saved category unchanged until the agent clicked Save changes. For ticket #225, the agent changed the suggestion from feature to bug. Audit feedback recorded the override and model version `nlbse-tfidf-linear-svc-v1`.
+
+At 20:01 Asia/Shanghai, the [classifier worker image](../Dockerfile.classifier-worker) loaded the frozen artifact from a read-only mount and reproduced the local prediction with networking disabled. The image pins scikit-learn 1.9.1 and joblib 1.6.0. The artifact used in the smoke test had SHA-256 `246c156dacc33f89c35c8272dbefd0351034003098c17782b41b9512d330fec7`.
+
+At 20:15 Asia/Shanghai, the worker consumed classifier job #1 from Redis and persisted the versioned suggestion in PostgreSQL on its first attempt. Synthetic ticket #32 retained its category and version. The worker, Redis, and PostgreSQL ran in the isolated local recovery project.
 
 ### Local pgvector and hybrid retrieval readiness (18 December 2026)
 
@@ -75,6 +93,12 @@ Both instances use the bucket name `supportdesk-e2e`. Keep test credentials sepa
 The restore used revision `606fa552fb97`. All 11 keys matched with zero missing or orphan candidates. Every file passed both byte checks. In database object-key order, the SHA-256 of the concatenated UTF-8 keys and corresponding lowercase file digests matched the source at `4995470eab04be89a8610021d1a8a0674371b8bada14535ef25548a72110db2b`. This digest belongs to the original fixture set. Generate a fresh baseline when fixtures change.
 
 This exercise covered local recovery with writes paused. Production still needs a coordinated off-host backup of both stores and an isolated restore drill using that backup.
+
+## Combined restore and upgrade rehearsal (19 December 2026)
+
+Completed at 16:03 Asia/Shanghai. Verified the PostgreSQL and SeaweedFS backup checksums, then restored both archives into an isolated local Compose project. At `ce41ac3558cc`, all three recovered attachments matched the source manifest, with zero missing or extra objects. Upgraded the recovered database to `7b177b31017d`, confirmed no schema drift with `alembic check`, and downloaded all three attachments again. Every size and SHA-256 digest still matched the source.
+
+At 16:32 Asia/Shanghai, the release-candidate API started against the upgraded recovery copy. Staff sign-in, access to ticket #3, and download of attachment #1 passed. The downloaded file matched the recovered size and SHA-256.
 
 ### v0.1.0 release record
 
@@ -547,10 +571,8 @@ Follow the [local setup and test instructions](../README.md) for the current che
 
 ## Remaining work toward the full project release
 
-- Retain `restart: unless-stopped` on all three Compose services. The earlier reboot check covered the API and PostgreSQL. Verify storage persistence separately. A deliberately stopped container remains stopped under this policy.
-- Automate off-host backups and repeat the restore check with post-release conversations and audit events.
-- Add the planned classifier, retrieval and AI drafting features, with provider credentials confined to the backend and application-level usage limits.
-- Measure first-request and repeated-request latency, memory and swap activity for complete user workflows. Verify the agreed 30-second target rather than inferring it from idle memory.
-- Extend CI to build and check the image; current backend CI success does not itself verify a cloud deployment.
-
-The successful cloud ticket workflow is a deployment milestone. It does not mark the entire feasibility milestone, application specification or public launch complete.
+- Package the candidate API, frontend, worker, and classifier artifact. Record the source commit, image IDs, and archive checksums. Pin the current production API image and frontend release as rollback points.
+- Take a coordinated off-host backup of production PostgreSQL and SeaweedFS before cutover. Schedule a restore drill from that backup and automate recurring backups.
+- Rehearse startup and rollback on the target host. Check API, database, and storage after a restart. A deliberately stopped container remains stopped under `restart: unless-stopped`.
+- Verify the hosted customer and staff workflows, including attachment download and job processing. Measure first and repeated requests, memory, and swap against the agreed 30-second workflow target.
+- Extend CI to build and smoke-test release images. Finish the release deliverables and the independent modification exercise before marking full v1.0 complete.
