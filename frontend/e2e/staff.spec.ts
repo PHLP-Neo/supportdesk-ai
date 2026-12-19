@@ -57,12 +57,11 @@ test('staff manages a ticket and protects internal notes', async ({
     await signIn(page, 'agent.a@example.com')
     await openTicket(page, title)
 
-    await page.getByLabel('Priority').selectOption('high')
-    await page.getByLabel('Category').selectOption('bug')
-    await page.getByLabel('Status', { exact: true })
-        .selectOption('in_progress')
-
-    await page.getByLabel('Assigned agent').selectOption({
+    const details = page.getByRole('region', { name: 'Ticket details' })
+    await details.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('high')
+    await details.getByRole('combobox', { name: 'Category', exact: true }).selectOption('bug')
+    await details.getByRole('combobox', { name: 'Status', exact: true }).selectOption('in_progress')
+    await details.getByRole('combobox', { name: 'Assigned agent', exact: true }).selectOption({
         label: 'agent.a@example.com',
     })
 
@@ -154,11 +153,14 @@ test('stale ticket updates cannot overwrite newer changes', async ({
     await secondPage.goto('/')
     await openTicket(secondPage, title)
 
+    const firstDetails = page.getByRole('region', { name: 'Ticket details' })
+    const secondDetails = secondPage.getByRole('region', { name: 'Ticket details' })
+
     await expect(
-        secondPage.getByLabel('Priority'),
+        secondDetails.getByRole('combobox', { name: 'Priority', exact: true })
     ).toHaveValue('normal')
 
-    await page.getByLabel('Priority').selectOption('high')
+    await firstDetails.getByRole('combobox', { name: 'Priority', exact: true }).selectOption('high')
 
     await page.getByRole('button', {
         name: 'Save changes',
@@ -168,7 +170,7 @@ test('stale ticket updates cannot overwrite newer changes', async ({
         page.getByText('Priority: normal → high'),
     ).toBeVisible()
 
-    await secondPage.getByLabel('Category').selectOption('feature')
+    await secondDetails.getByRole('combobox', { name: 'Category', exact: true }).selectOption('feature')
 
     await secondPage.getByRole('button', {
         name: 'Save changes',
@@ -179,7 +181,7 @@ test('stale ticket updates cannot overwrite newer changes', async ({
     ).toBeVisible()
 
     await expect(
-        secondPage.getByLabel('Category'),
+        secondDetails.getByRole('combobox', { name: 'Category', exact: true })
     ).toHaveValue('feature')
 
     await expect(
@@ -193,11 +195,11 @@ test('stale ticket updates cannot overwrite newer changes', async ({
     await openTicket(secondPage, title)
 
     await expect(
-        secondPage.getByLabel('Priority'),
+        secondDetails.getByRole('combobox', { name: 'Priority', exact: true })
     ).toHaveValue('high')
 
     await expect(
-        secondPage.getByLabel('Category'),
+        secondDetails.getByRole('combobox', { name: 'Category', exact: true })
     ).toHaveValue('')
 
     await expect(
