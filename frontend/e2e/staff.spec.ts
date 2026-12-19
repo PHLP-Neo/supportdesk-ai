@@ -12,7 +12,7 @@ async function signIn(page: Page, email: string) {
     await page.getByRole('button', { name: 'Sign in' }).click()
 
     await expect(
-        page.getByRole('heading', { name: 'Tickets' }),
+        page.getByRole('heading', { name: 'Tickets', exact: true }),
     ).toBeVisible()
 }
 
@@ -623,4 +623,48 @@ test('admin filters failed jobs and queues a retry', async ({ page }) => {
     await dashboard.getByLabel('Job status').selectOption('queued')
     await expect(row.getByRole('cell', { name: 'queued', exact: true })).toBeVisible()
     await expect(row.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+})
+
+
+test('admin changes the UTC operations window', async ({ page }) => {
+    await page.route('**/api/v1/operations/summary', (route) => route.fulfill({
+        json: {
+            open_by_status: { open: 2, in_progress: 1 },
+            open_by_priority: { low: 1, normal: 0, high: 2, urgent: 0 },
+        },
+    }))
+    await page.route((url) => url.pathname === '/api/v1/operations/durations', (route) => {
+        const params = new URL(route.request().url()).searchParams
+        const start = params.get('start_date')
+        const end = params.get('end_date')
+        const fixtureDay = start === '2026-12-19' && end === '2026-12-19'
+
+        return route.fulfill({
+            json: {
+                start_date: start,
+                end_date: end,
+                ticket_count: fixtureDay ? 3 : 0,
+                first_reply_median_seconds: fixtureDay ? 1200 : null,
+                without_first_reply: fixtureDay ? 1 : 0,
+                resolution_median_seconds: fixtureDay ? 5400 : null,
+                without_resolution: fixtureDay ? 1 : 0,
+            },
+        })
+    })
+
+    await signIn(page, 'admin.a@example.com')
+    const dashboard = page.getByRole('region', { name: 'Operations dashboard' })
+    const counts = dashboard.getByText('Open: 2 · In progress: 1', { exact: true })
+    await expect(counts).toBeVisible()
+
+    await dashboard.getByLabel('Start date (UTC)', { exact: true }).fill('2026-12-19')
+    await dashboard.getByLabel('End date (UTC)', { exact: true }).fill('2026-12-19')
+    await dashboard.getByRole('button', { name: 'Apply dates' }).click()
+
+    await expect(dashboard.getByText(
+        'Tickets created from 2026-12-19 to 2026-12-19 UTC: 3',
+    )).toBeVisible()
+    await expect(dashboard.getByText('20.0 min · 1 without a reply')).toBeVisible()
+    await expect(dashboard.getByText('90.0 min · 1 without a resolution')).toBeVisible()
+    await expect(counts).toBeVisible()
 })

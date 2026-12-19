@@ -2,6 +2,7 @@ import pytest
 import httpx
 
 from pydantic import SecretStr
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from kombu.exceptions import OperationalError
 
 from backend import job_dispatcher, job_tasks
-from backend.models import Ticket, TicketAuditEvent, BackgroundJob
+from backend.models import Ticket, TicketAuditEvent, BackgroundJob,Comment
 from backend.job_worker import (
     claim_job,
     complete_job,
@@ -910,6 +911,162 @@ def test_job_status_is_visible_only_to_staff_in_the_same_organisation(
 
     client.cookies.clear()
     assert client.get(job_url).status_code == 401
+
+
+def test_operations_summary_counts_only_current_unresolved_tickets_in_organisation(
+    client,
+    ticket_accounts,
+    db_connection,
+):
+    rows = [
+        ("owner", "open", "high"),
+        ("owner", "in_progress", "high"),
+        ("owner", "open", "low"),
+        ("owner", "resolved", "urgent"),
+        ("foreign_customer", "open", "normal"),
+    ]
+    with Session(
+        bind=db_connection,
+        join_transaction_mode="create_savepoint",
+    ) as db, db.begin():
+        for account, status, priority in rows:
+            owner = ticket_accounts[account]
+            db.add(
+                Ticket(
+                    organisation_id=owner["organisation_id"],
+                    created_by_id=owner["id"],
+                    title=f"Operations fixture: {status} {priority}",
+                    description="Verify dashboard ticket totals.",
+                    status=status,
+                    priority=priority,
+                )
+            )
+
+    url = "/api/v1/operations/summary"
+    for account in ("owner", "agent"):
+        sign_in(client, ticket_accounts[account])
+        assert client.get(url).status_code == 403
+
+    sign_in(client, ticket_accounts["admin"])
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.json() == {
+        "open_by_status": {"open": 2, "in_progress": 1},
+        "open_by_priority": {"low": 1, "normal": 0, "high": 2, "urgent": 0},
+    }
+
+    sign_in(client, ticket_accounts["foreign_admin"])
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.json() == {
+        "open_by_status": {"open": 1, "in_progress": 0},
+        "open_by_priority": {"low": 0, "normal": 1, "high": 0, "urgent": 0},
+    }
+
+
+def test_operations_durations_use_utc_cohort_and_first_public_agent_events(
+    client,
+    ticket_accounts,
+    db_connection,
+):
+    day = datetime(2026, 12, 19, tzinfo=UTC)
+    owner = ticket_accounts["owner"]
+    agent = ticket_accounts["agent"]
+    foreign = ticket_accounts["foreign_customer"]
+
+    def ticket(account, created_at, status="open"):
+        return Ticket(
+            organisation_id=account["organisation_id"],
+            created_by_id=account["id"],
+            title="Operations duration fixture",
+            description="Verify first reply and resolution times.",
+            created_at=created_at,
+            status=status,
+        )
+
+    reopened = ticket(owner, day)
+    resolved = ticket(owner, day + timedelta(hours=23), status="resolved")
+    unfinished = ticket(owner, day + timedelta(hours=23, minutes=59))
+
+    with Session(
+        bind=db_connection, join_transaction_mode="create_savepoint"
+    ) as db, db.begin():
+        db.add_all(
+            [
+                reopened,
+                resolved,
+                unfinished,
+                ticket(owner, day + timedelta(days=1)),
+                ticket(foreign, day),
+            ]
+        )
+        db.flush()
+
+        for target, author, internal, minutes in (
+            (reopened, owner, False, 2),
+            (reopened, agent, True, 5),
+            (reopened, agent, False, 10),
+            (reopened, agent, False, 20),
+            (resolved, agent, False, 30),
+        ):
+            db.add(
+                Comment(
+                    organisation_id=target.organisation_id,
+                    ticket_id=target.id,
+                    author_id=author["id"],
+                    body="Operations fixture comment.",
+                    is_internal=internal,
+                    created_at=target.created_at + timedelta(minutes=minutes),
+                )
+            )
+
+        for target, version, before, after, minutes in (
+            (reopened, 1, "in_progress", "resolved", 60),
+            (reopened, 2, "resolved", "open", 90),
+            (resolved, 1, "in_progress", "resolved", 120),
+        ):
+            db.add(
+                TicketAuditEvent(
+                    organisation_id=target.organisation_id,
+                    ticket_id=target.id,
+                    actor_id=agent["id"],
+                    version_before=version,
+                    version_after=version + 1,
+                    changes={"status": {"before": before, "after": after}},
+                    created_at=target.created_at + timedelta(minutes=minutes),
+                )
+            )
+
+    sign_in(client, ticket_accounts["admin"])
+    url = "/api/v1/operations/durations"
+    response = client.get(
+        url,
+        params={
+            "start_date": "2026-12-19",
+            "end_date": "2026-12-19",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "start_date": "2026-12-19",
+        "end_date": "2026-12-19",
+        "ticket_count": 3,
+        "first_reply_median_seconds": 1200.0,
+        "without_first_reply": 1,
+        "resolution_median_seconds": 5400.0,
+        "without_resolution": 1,
+    }
+
+    assert (
+        client.get(
+            url,
+            params={
+                "start_date": "2026-12-20",
+                "end_date": "2026-12-19",
+            },
+        ).status_code
+        == 422
+    )
 
 
 def test_admin_lists_only_own_jobs_with_state_filter_and_pagination(

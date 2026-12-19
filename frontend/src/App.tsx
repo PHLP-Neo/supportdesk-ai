@@ -6,6 +6,7 @@ import Tickets from './Tickets'
 import Onboarding from './Onboarding'
 import KnowledgeAdmin from './KnowledgeAdmin'
 import JobAdmin from './JobAdmin'
+import OperationsDashboard from './OperationsDashboard'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error
@@ -167,6 +168,10 @@ export default function App() {
           {user.role === 'admin' && !user.is_demo && (
             <>
               <KnowledgeAdmin key={user.id} onSessionExpired={handleSessionExpired} />
+              <OperationsDashboard
+                key={`operations-${user.id}`}
+                onSessionExpired={handleSessionExpired}
+              />
               <JobAdmin key={`jobs-${user.id}`} onSessionExpired={handleSessionExpired} />
             </>
           )}

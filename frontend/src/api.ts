@@ -145,6 +145,21 @@ export type AdminJob = JobStatus & {
     created_at: string
 }
 
+export type OperationsSummary = {
+    open_by_status: Record<'open' | 'in_progress', number>
+    open_by_priority: Record<TicketPriority, number>
+}
+
+export type OperationsDurations = {
+    start_date: string
+    end_date: string
+    ticket_count: number
+    first_reply_median_seconds: number | null
+    without_first_reply: number
+    resolution_median_seconds: number | null
+    without_resolution: number
+}
+
 async function request<T>(
     path: string,
     method = 'GET',
@@ -214,6 +229,16 @@ type KnowledgeImportRequest = {
 
 export const api = {
     me: () => request<User>('/auth/me'),
+
+    operationsSummary: (signal: AbortSignal) =>
+        request<OperationsSummary>('/operations/summary', 'GET', undefined, signal),
+
+    operationsDurations(startDate: string, endDate: string, signal: AbortSignal) {
+        const params = new URLSearchParams({ start_date: startDate, end_date: endDate })
+        return request<OperationsDurations>(
+            `/operations/durations?${params}`, 'GET', undefined, signal,
+        )
+    },
 
     listJobs(
         state: AdminJob['state'] | '',
