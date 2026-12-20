@@ -178,6 +178,15 @@ class Ticket(Base):
             "status",
             "created_at",
         ),
+        Index(
+            "ix_tickets_org_status_priority_category_created_id",
+            "organisation_id",
+            "status",
+            "priority",
+            "category",
+            sql_text("created_at DESC"),
+            sql_text("id DESC"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

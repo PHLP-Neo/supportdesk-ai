@@ -1,0 +1,45 @@
+Q1: filtered staff ticket list
+                                                                         QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=27.46..54.64 rows=20 width=139) (actual time=0.109..0.154 rows=20 loops=1)
+   Buffers: shared hit=42
+   ->  Index Scan using ix_r09_tickets_filter_order on tickets  (cost=0.29..227.23 rows=167 width=139) (actual time=0.075..0.147 rows=40 loops=1)
+         Index Cond: ((organisation_id = 1) AND ((status)::text = 'open'::text) AND ((priority)::text = 'high'::text) AND ((category)::text = 'bug'::text))
+         Filter: (((title)::text ~~* '%R09 ticket%'::text) OR (description ~~* '%R09 ticket%'::text))
+         Buffers: shared hit=42
+ Planning:
+   Buffers: shared hit=45
+ Planning Time: 0.499 ms
+ Execution Time: 0.186 ms
+(10 rows)
+
+Q2: public ticket conversation
+                                                                        QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.29..10.08 rows=2 width=62) (actual time=0.125..0.138 rows=2 loops=1)
+   Buffers: shared hit=4
+   ->  Index Scan using ix_comments_organisation_ticket_created on comments  (cost=0.29..10.08 rows=2 width=62) (actual time=0.124..0.136 rows=2 loops=1)
+         Index Cond: ((organisation_id = 1) AND (ticket_id = 8000))
+         Filter: (NOT is_internal)
+         Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=74
+ Planning Time: 0.230 ms
+ Execution Time: 0.148 ms
+(10 rows)
+
+Q3: operations dashboard unresolved counts
+                                                                       QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=0.29..295.38 rows=12 width=21) (actual time=0.324..1.732 rows=8 loops=1)
+   Group Key: status, priority
+   Buffers: shared hit=45
+   ->  Index Only Scan using ix_r09_tickets_filter_order on tickets  (cost=0.29..255.25 rows=5334 width=13) (actual time=0.051..0.969 rows=5334 loops=1)
+         Index Cond: ((organisation_id = 1) AND (status = ANY ('{open,in_progress}'::text[])))
+         Heap Fetches: 0
+         Buffers: shared hit=45
+ Planning:
+   Buffers: shared hit=61
+ Planning Time: 0.247 ms
+ Execution Time: 1.763 ms
+(11 rows)

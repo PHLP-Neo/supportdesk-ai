@@ -1,0 +1,52 @@
+Q1: filtered staff ticket list
+                                                                                       QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=72.53..141.34 rows=20 width=139) (actual time=0.325..0.368 rows=20 loops=1)
+   Buffers: shared hit=64
+   ->  Incremental Sort  (cost=3.71..578.31 rows=167 width=139) (actual time=0.322..0.363 rows=40 loops=1)
+         Sort Key: created_at DESC, id DESC
+         Presorted Key: created_at
+         Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 33kB  Peak Memory: 33kB
+         Buffers: shared hit=64
+         ->  Index Scan Backward using ix_tickets_organisation_status_created on tickets  (cost=0.29..570.79 rows=167 width=139) (actual time=0.030..0.263 rows=41 loops=1)
+               Index Cond: ((organisation_id = 1) AND ((status)::text = 'open'::text))
+               Filter: (((priority)::text = 'high'::text) AND ((category)::text = 'bug'::text) AND (((title)::text ~~* '%R09 ticket%'::text) OR (description ~~* '%R09 ticket%'::text)))
+               Rows Removed by Filter: 608
+               Buffers: shared hit=55
+ Planning:
+   Buffers: shared hit=45
+ Planning Time: 0.447 ms
+ Execution Time: 0.407 ms
+(16 rows)
+
+Q2: public ticket conversation
+                                                                        QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=0.29..10.08 rows=2 width=62) (actual time=0.051..0.063 rows=2 loops=1)
+   Buffers: shared hit=4
+   ->  Index Scan using ix_comments_organisation_ticket_created on comments  (cost=0.29..10.08 rows=2 width=62) (actual time=0.050..0.062 rows=2 loops=1)
+         Index Cond: ((organisation_id = 1) AND (ticket_id = 8000))
+         Filter: (NOT is_internal)
+         Buffers: shared hit=4
+ Planning:
+   Buffers: shared hit=74
+ Planning Time: 0.376 ms
+ Execution Time: 0.075 ms
+(10 rows)
+
+Q3: operations dashboard unresolved counts
+                                                   QUERY PLAN
+----------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=403.00..403.12 rows=12 width=21) (actual time=3.733..3.736 rows=8 loops=1)
+   Group Key: status, priority
+   Batches: 1  Memory Usage: 24kB
+   Buffers: shared hit=213
+   ->  Seq Scan on tickets  (cost=0.00..363.00 rows=5334 width=13) (actual time=0.008..2.217 rows=5334 loops=1)
+         Filter: (((status)::text = ANY ('{open,in_progress}'::text[])) AND (organisation_id = 1))
+         Rows Removed by Filter: 4666
+         Buffers: shared hit=213
+ Planning:
+   Buffers: shared hit=61
+ Planning Time: 0.213 ms
+ Execution Time: 3.765 ms
+(12 rows)
