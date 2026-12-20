@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator
 
 from backend.auth import CurrentUser, Db
@@ -7,6 +7,7 @@ from backend.jobs import JobStatus
 from backend.knowledge_ingest import MAX_DOCUMENT_BYTES
 from backend.models import BackgroundJob, Organisation
 from backend.knowledge_publish import publish_knowledge
+from backend.retire_knowledge import retire_document
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["knowledge"])
 
@@ -99,6 +100,35 @@ def publish_organisation_knowledge(
     )
     db.commit()
     return response
+
+
+class KnowledgeRetirementRequest(KnowledgePublicationRequest):
+    source_key: str = Field(min_length=1, max_length=300)
+
+
+@router.post("/documents/retire", status_code=204)
+def retire_organisation_document(
+    request: KnowledgeRetirementRequest, user: CurrentUser, db: Db
+) -> Response:
+    if not settings.document_jobs_enabled:
+        raise HTTPException(status_code=404, detail="Document jobs unavailable")
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    organisation = db.get(Organisation, user.organisation_id)
+    if organisation is None or organisation.demo_expires_at is not None:
+        raise HTTPException(status_code=403, detail="Permanent organisation required")
+
+    if not retire_document(
+        db,
+        organisation_id=user.organisation_id,
+        product_version=request.product_version,
+        source_key=request.source_key,
+    ):
+        raise HTTPException(status_code=404, detail="Active knowledge source not found")
+
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.get("/status")

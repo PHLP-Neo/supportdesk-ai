@@ -10,6 +10,7 @@ export default function KnowledgeAdmin({ onSessionExpired }: {
     const [busy, setBusy] = useState(false)
     const [message, setMessage] = useState('')
     const [error, setError] = useState('')
+    const [sourceKey, setSourceKey] = useState('')
     const operation = useRef<AbortController | null>(null)
 
     useEffect(() => {
@@ -84,6 +85,20 @@ export default function KnowledgeAdmin({ onSessionExpired }: {
         })
     }
 
+    function handleRetire() {
+        const version = productVersion.trim()
+        const key = sourceKey.trim()
+        if (!version || !key) return
+        if (!window.confirm(`Retire "${key}" from "${version}"? It will disappear from knowledge search immediately.`)) {
+            return
+        }
+
+        void run(async (signal) => {
+            await api.retireKnowledgeSource(version, key, signal)
+            return `Retired ${key} from ${version}.`
+        })
+    }
+
     if (!enabled) {
         return error ? <p className="alert alert-danger" role="alert">{error}</p> : null
     }
@@ -105,7 +120,14 @@ export default function KnowledgeAdmin({ onSessionExpired }: {
                     </label>
                     <label className="form-label d-block">
                         Source key
-                        <input name="source_key" className="form-control" maxLength={300} required />
+                        <input
+                            name="source_key"
+                            className="form-control"
+                            value={sourceKey}
+                            onChange={(event) => setSourceKey(event.target.value)}
+                            maxLength={300}
+                            required
+                        />
                     </label>
                     <label className="form-label d-block">
                         Document title
@@ -129,6 +151,14 @@ export default function KnowledgeAdmin({ onSessionExpired }: {
                         onClick={handlePublish}
                     >
                         Publish version
+                    </button>
+                    <button
+                        className="btn btn-outline-danger ms-2"
+                        type="button"
+                        disabled={!productVersion.trim() || !sourceKey.trim()}
+                        onClick={handleRetire}
+                    >
+                        Retire source
                     </button>
                 </fieldset>
             </form>

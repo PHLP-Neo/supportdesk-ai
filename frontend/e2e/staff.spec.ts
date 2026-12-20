@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
+
 async function signIn(page: Page, email: string) {
     await page.goto('/')
 
@@ -15,6 +16,7 @@ async function signIn(page: Page, email: string) {
         page.getByRole('heading', { name: 'Tickets', exact: true }),
     ).toBeVisible()
 }
+
 
 async function openTicket(page: Page, title: string) {
     const ticket = page.getByRole('listitem').filter({
@@ -29,6 +31,7 @@ async function openTicket(page: Page, title: string) {
         page.getByRole('region', { name: 'Ticket details' }),
     ).toContainText(title)
 }
+
 
 test('staff manages a ticket and protects internal notes', async ({
     page,
@@ -127,6 +130,7 @@ test('staff manages a ticket and protects internal notes', async ({
     ).toHaveCount(0)
 })
 
+
 test('stale ticket updates cannot overwrite newer changes', async ({
     page,
     context,
@@ -211,6 +215,7 @@ test('stale ticket updates cannot overwrite newer changes', async ({
     ).toHaveCount(1)
 })
 
+
 test('staff can review and override a category suggestion before saving', async ({ page }) => {
     const title = `E2E category suggestion ${crypto.randomUUID()}`
 
@@ -249,6 +254,7 @@ test('staff can review and override a category suggestion before saving', async 
     await openTicket(page, title)
     await expect(category).toHaveValue('question')
 })
+
 
 test('staff can edit a cited reply draft without posting it', async ({ page }) => {
     const title = `E2E reply draft ${crypto.randomUUID()}`
@@ -319,6 +325,7 @@ test('staff can edit a cited reply draft without posting it', async ({ page }) =
     await expect(emptyConversation).toBeVisible()
 })
 
+
 test('staff can edit a cited reply draft returned by the job queue', async ({ page }) => {
     const title = `E2E queued draft ${crypto.randomUUID()}`
     const draftText = 'Raise HTTPException with status code 404.'
@@ -382,6 +389,7 @@ test('staff can edit a cited reply draft returned by the job queue', async ({ pa
     await expect(page.getByText('No replies on this page.', { exact: true })).toBeVisible()
 })
 
+
 test('staff can review and override a queued category suggestion before saving', async ({ page }) => {
     const title = `E2E queued category ${crypto.randomUUID()}`
     const jobId = 1002
@@ -442,6 +450,7 @@ test('staff can review and override a queued category suggestion before saving',
     await expect(category).toHaveValue('question')
 })
 
+
 test('admin can stage and publish a searchable document', async ({ page }) => {
     const version = `e2e-publish-${crypto.randomUUID()}`
     const title = `E2E export ticket ${crypto.randomUUID()}`
@@ -498,7 +507,15 @@ test('admin can stage and publish a searchable document', async ({ page }) => {
     await expect(admin.getByRole('status')).toContainText('Published snapshot #')
     await search.getByRole('button', { name: 'Search knowledge' }).click()
     await expect(search.getByRole('link', { name: 'Export recovery' })).toBeVisible()
+    page.once('dialog', (dialog) => dialog.accept())
+    await admin.getByRole('button', { name: 'Retire source', exact: true }).click()
+    await expect(admin.getByRole('status')).toHaveText(`Retired export.md from ${version}.`)
+
+    await search.getByRole('button', { name: 'Search knowledge' }).click()
+    await expect(search.getByText('No published passages matched this search.')).toBeVisible()
+    await expect(search.getByRole('link', { name: 'Export recovery' })).toHaveCount(0)
 })
+
 
 test('staff filters tickets, resets pagination, and clears filters', async ({ page }) => {
     await signIn(page, 'agent.a@example.com')

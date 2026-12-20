@@ -1125,3 +1125,66 @@ def test_organisation_ticket_assignees_are_staff_only_and_scoped(
             "email": ticket_accounts["foreign_agent"]["email"],
         }
     ]
+
+
+def test_admin_retires_only_own_knowledge_source_and_search_excludes_it(
+    client, ticket_accounts, db_connection, monkeypatch
+):
+    monkeypatch.setattr(settings, "document_jobs_enabled", True)
+    version = "retirement-test-v1"
+    retirement = {"product_version": version, "source_key": "errors.md"}
+    headers = {"Origin": ORIGIN}
+    query = {"product_version": version, "query": "HTTPException"}
+
+    with Session(bind=db_connection, join_transaction_mode="create_savepoint") as db:
+        for account, source in (
+            ("admin", "https://docs.example.invalid/own/errors.md"),
+            ("foreign_admin", "https://docs.example.invalid/foreign/errors.md"),
+        ):
+            scope = {
+                "organisation_id": ticket_accounts[account]["organisation_id"],
+                "product_version": version,
+            }
+            assert store_document(
+                db,
+                **scope,
+                source_key="errors.md",
+                title="Handling errors",
+                source_url=source,
+                content=b"Raise HTTPException when an item is missing.",
+            )
+            publish_knowledge(db, **scope)
+        db.commit()
+
+    sign_in(client, ticket_accounts["owner"])
+    own_ticket = make_ticket(client)
+    sign_in(client, ticket_accounts["foreign_customer"])
+    foreign_ticket = make_ticket(client)
+
+    retire_url = "/api/v1/knowledge/documents/retire"
+    own_search = f"{TICKETS_URL}/{own_ticket['id']}/knowledge-search"
+    foreign_search = f"{TICKETS_URL}/{foreign_ticket['id']}/knowledge-search"
+
+    sign_in(client, ticket_accounts["agent"])
+    assert client.post(retire_url, headers=headers, json=retirement).status_code == 403
+    before = client.post(own_search, headers=headers, json=query)
+    assert before.status_code == 200
+    assert [hit["source_url"] for hit in before.json()] == [
+        "https://docs.example.invalid/own/errors.md"
+    ]
+
+    sign_in(client, ticket_accounts["admin"])
+    assert client.post(retire_url, headers=headers, json=retirement).status_code == 204
+    assert client.post(retire_url, headers=headers, json=retirement).status_code == 404
+
+    sign_in(client, ticket_accounts["agent"])
+    after = client.post(own_search, headers=headers, json=query)
+    assert after.status_code == 200
+    assert after.json() == []
+
+    sign_in(client, ticket_accounts["foreign_agent"])
+    foreign = client.post(foreign_search, headers=headers, json=query)
+    assert foreign.status_code == 200
+    assert [hit["source_url"] for hit in foreign.json()] == [
+        "https://docs.example.invalid/foreign/errors.md"
+    ]

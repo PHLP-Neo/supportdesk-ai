@@ -316,6 +316,12 @@ export const api = {
             { product_version: productVersion }, signal,
         ),
 
+    retireKnowledgeSource: (productVersion: string, sourceKey: string, signal: AbortSignal) =>
+        request<void>(
+            '/knowledge/documents/retire', 'POST',
+            { product_version: productVersion, source_key: sourceKey }, signal,
+            ),
+
     demoStatus: () => request<{ enabled: boolean }>('/demo/status'),
 
     startDemo: () => request<User>('/demo/start', 'POST'),
