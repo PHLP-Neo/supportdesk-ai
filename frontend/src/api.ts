@@ -160,6 +160,17 @@ export type OperationsDurations = {
     without_resolution: number
 }
 
+export type OrganisationAccount = Pick<User, 'id' | 'email' | 'role'>
+
+export type InvitationRole = 'customer' | 'agent'
+
+export type CreatedInvitation = {
+    email: string
+    role: InvitationRole
+    token: string
+    expires_at: string
+}
+
 async function request<T>(
     path: string,
     method = 'GET',
@@ -229,6 +240,22 @@ type KnowledgeImportRequest = {
 
 export const api = {
     me: () => request<User>('/auth/me'),
+
+    listAccounts(limit: number, offset: number, signal: AbortSignal) {
+        const params = new URLSearchParams({
+            limit: String(limit),
+            offset: String(offset),
+        })
+        return request<OrganisationAccount[]>(`/accounts?${params}`, 'GET', undefined, signal)
+    },
+
+    createInvitation: (email: string, role: InvitationRole, signal: AbortSignal) =>
+        request<CreatedInvitation>('/auth/invitations', 'POST', { email, role }, signal),
+
+    changeAccountRole: (accountId: number, role: InvitationRole, signal: AbortSignal) =>
+        request<OrganisationAccount>(
+            `/accounts/${accountId}/role`, 'PATCH', { role }, signal,
+        ),
 
     operationsSummary: (signal: AbortSignal) =>
         request<OperationsSummary>('/operations/summary', 'GET', undefined, signal),

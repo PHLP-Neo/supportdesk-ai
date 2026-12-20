@@ -4,7 +4,20 @@ Last updated: 19 December 2026 (Asia/Shanghai).
 
 ## Current status
 
-The latest verified hosted release is **v0.5.0**. Its deployment checks covered the release frontend, public health, and attachment download. Local release-candidate checks cover the job dashboard, classifier worker, knowledge retrieval and drafting, and recovery from paired database and attachment backups. Production cutover for the candidate is pending.
+The hosted demo runs **v1.0.0-rc.1** at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com/). The release-candidate API and frontend come from commit `5577674`. The classifier-only dispatcher comes from commit `71aa867`. Public health, an authenticated attachment download, and a visitor's self-service category suggestion passed on 19 December.
+
+### Hosted release candidate and recovery points (19 December 2026)
+
+- At 21:14 Asia/Shanghai the API and frontend cutover completed. PostgreSQL 17 with pgvector 1.0.0, service `db-rc`, reached Alembic revision `7b177b31017d` on a separate volume. The original PostgreSQL volume was retained. Public health and the SeaweedFS bucket check passed. Staff downloaded an existing attachment through the public site by 21:18.
+- The final paired PostgreSQL and SeaweedFS backup passed SHA-256 verification on the VM and again after copying to a separate machine. The pinned rollback image is `supportdesk-ai:rollback-v0.5.0-before-v1.0.0-rc.1`. The former frontend release and original database volume are also retained. Once public writes resume, a database rollback to the original volume loses later writes. Preserve and account for those writes before any database rollback.
+- The live frontend symlink points to the v1.0.0-rc.1 release. The current service definitions are the base `compose.yaml` plus `compose.cutover.yaml`, `compose.classifier-rehearsal.yaml`, `compose.classifier-api.yaml`, and `compose.classifier-dispatcher.yaml` from the release directory. Use the complete set for live service operations.
+
+### Hosted self-service classification (19 December 2026)
+
+- The manually dispatched hosted rehearsal produced a suggestion in 27.1 s on the first job and 2.7 s on the next job, measured from dispatch. The agent overrode the suggestion on ticket #34, and the audit row recorded the proposed and saved categories and the model version.
+- At 22:39 Asia/Shanghai a fresh visitor sandbox produced a bug suggestion for ticket #40 without a manual publish. Job #3 succeeded on its first attempt and the saved category stayed unclassified. The visitor estimated 5 to 15 s from click to display.
+- The classifier worker runs with one Celery slot and a 336 MiB memory limit. The hosted manual rehearsal peaked at 316.5 MiB, with no limit or OOM events. In the post-job snapshot, the worker, classifier-only dispatcher, and Redis used about 307 MiB combined. Redis and both job services have no published host ports. All three were confirmed running with `restart: unless-stopped`. Recovery after a host reboot remains unverified.
+- The dispatcher regression passed 281 backend tests and [Application CI](https://github.com/PHLP-Neo/supportdesk-ai/actions/runs/50498072803). The hosted demo verifies the visitor workflow. The separate GCP benchmark below measures the paced ticket workload.
 
 ### Admin background jobs dashboard (19 December 2026)
 
@@ -29,13 +42,13 @@ At 20:15 Asia/Shanghai, the worker consumed classifier job #1 from Redis and per
 - Tested PostgreSQL 17 with pgvector 1.0.0 using image digest `sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061`. Restored a logical copy of `supportdesk_e2e` into a disposable container and preserved current snapshot 5 with 30 revisions and 178 chunks. A fresh database reached migration `7b177b31017d` and `alembic check` found no schema drift. Repeated embedding imports kept 178 rows.
 - At commit `2ec5bfb`, 277 backend tests passed. Local staff search and synchronous and queued drafts used the real offline query encoder and stubbed generation. The queued smoke invoked the worker function directly. An unpublished version returned no passages and its draft request did not call the provider. Scoped regression tests also covered other organisations, superseded publications, and retired sources.
 - The staff API evaluation saved 75 retrieval records across 25 development cases. Exact evidence hit@5 on the 23 answerable cases was 1/23 for full-question keyword search, 19/23 for pgvector, and 21/23 for hybrid. Median API latencies were 64.8, 58.3, and 131.4 ms respectively with the model preloaded. The unpublished-version control returned zero results in all three modes. The unsupported-topic control returned five candidates in both vector modes. Draft abstention on that case remains to be scored.
-- Hybrid retrieval is opt-in. The hosted v0.5.0 release is the current deployment record. Before a hybrid rollout, rehearse the pinned image and migration against a restored copy of the live database, then check cold startup, warm response times, memory and swap on the VM. Local Windows model load took 24.59 s and warm encoding took 0.02 s. Keep the existing keyword fallback available during rollout.
+- Hybrid retrieval is opt-in. The v1.0.0-rc.1 database supports pgvector. Before enabling hybrid retrieval on the hosted demo, verify cold startup, warm response times, memory and swap on the VM. Local Windows model load took 24.59 s and warm encoding took 0.02 s. Keep the existing keyword fallback available during rollout.
 
 ### Held-out retrieval and draft evaluation (18 December 2026)
 
 - The local 50-case development run and frozen 30-case held-out run used snapshot 5. On the held-out answerable cases, exact hit@5 was 2/20 for full-question keyword search, 18/20 for OR keyword, and 19/20 for both pgvector and hybrid. Held-out MRR@10 was 0.1000, 0.7500, 0.7392, and 0.7875 respectively. Median warm search API latency was 59.3, 88.1, 50.6, and 119.3 ms respectively.
 - Paired draft runs used the same live model with pgvector and OR-keyword context. Both generated answers for 19 of 20 answerable cases and abstained on all ten negative controls. All four unpublished-version requests abstained without contacting the provider. A citation review found that OR keyword answered one TestClient question correctly despite missing supporting evidence in its citations.
-- Pgvector remains the provisional rollout candidate based on held-out hit@5 and warm search latency. Hybrid ranked relevant passages earlier on average. The live site remains on v0.5.0. The staff API timeout and both synthetic instruction-in-document checks passed in a disposable database. The simulated timeout returned HTTP 503, the instruction-only case abstained, and the mixed-evidence case returned a cited draft without the marker. The ticket and conversation stayed unchanged in all three checks. VM resource checks remain pending.
+- Pgvector remains the provisional rollout candidate based on held-out hit@5 and warm search latency. Hybrid ranked relevant passages earlier on average. Hosted semantic retrieval is a separate rollout decision. The staff API timeout and both synthetic instruction-in-document checks passed in a disposable database. The simulated timeout returned HTTP 503, the instruction-only case abstained, and the mixed-evidence case returned a cited draft without the marker. The ticket and conversation stayed unchanged in all three checks. VM resource checks remain pending.
 
 ### v0.3.0 visitor demo deployment
 
@@ -571,8 +584,7 @@ Follow the [local setup and test instructions](../README.md) for the current che
 
 ## Remaining work toward the full project release
 
-- Package the candidate API, frontend, worker, and classifier artifact. Record the source commit, image IDs, and archive checksums. Pin the current production API image and frontend release as rollback points.
-- Take a coordinated off-host backup of production PostgreSQL and SeaweedFS before cutover. Schedule a restore drill from that backup and automate recurring backups.
-- Rehearse startup and rollback on the target host. Check API, database, and storage after a restart. A deliberately stopped container remains stopped under `restart: unless-stopped`.
-- Verify the hosted customer and staff workflows, including attachment download and job processing. Measure first and repeated requests, memory, and swap against the agreed 30-second workflow target.
+- Restore the paired off-host production backup in isolation and document recurring backup scheduling.
+- Rehearse host reboot recovery for the candidate API, frontend, PostgreSQL, SeaweedFS, Redis, dispatcher, and worker. A deliberately stopped container stays stopped under `restart: unless-stopped`.
+- Measure cold and warm behavior for any hosted semantic retrieval rollout. Keep the hosted demo sizing separate from the GCP ticket-workload results.
 - Extend CI to build and smoke-test release images. Finish the release deliverables and the independent modification exercise before marking full v1.0 complete.

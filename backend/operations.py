@@ -81,7 +81,7 @@ def get_operations_durations(
             Comment.organisation_id == Ticket.organisation_id,
             Comment.ticket_id == Ticket.id,
             Comment.is_internal.is_(False),
-            User.role == "agent",
+            func.coalesce(Comment.author_role, User.role) == "agent",
             Comment.created_at >= Ticket.created_at,
         )
         .correlate(Ticket)

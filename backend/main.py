@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from backend.accounts import router as accounts_router
 from backend.auth import router as auth_router
 from backend.config import settings
 from backend.tickets import router as tickets_router
@@ -31,6 +32,7 @@ async def check_request_origin(request: Request, call_next):
 
     return await call_next(request)
 
+app.include_router(accounts_router)
 
 app.include_router(auth_router)
 

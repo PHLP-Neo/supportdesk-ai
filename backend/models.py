@@ -269,7 +269,7 @@ class Comment(Base):
 
     ticket_id: Mapped[int] = mapped_column()
     author_id: Mapped[int] = mapped_column()
-
+    author_role: Mapped[str | None] = mapped_column(String(20))
     body: Mapped[str] = mapped_column(Text)
 
     is_internal: Mapped[bool] = mapped_column(

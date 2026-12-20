@@ -264,6 +264,14 @@ def create_comment(
     user: CurrentUser,
     db: Db,
 ):
+    user = db.scalar(
+        select(User)
+        .where(User.id == user.id)
+        .execution_options(populate_existing=True)
+        .with_for_update(read=True)
+    )
+    if user is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
     ticket = get_visible_ticket(ticket_id, user, db)
 
     if comment.is_internal and user.role not in {"agent", "admin"}:
@@ -278,6 +286,7 @@ def create_comment(
         author_id=user.id,
         body=comment.body,
         is_internal=comment.is_internal,
+        author_role=user.role,
     )
 
     db.add(stored_comment)
@@ -383,11 +392,13 @@ def update_ticket(
 
     if assignee_id is not None:
         eligible_agent = db.scalar(
-            select(User.id).where(
+            select(User.id)
+            .where(
                 User.id == assignee_id,
                 User.organisation_id == ticket.organisation_id,
                 User.role == "agent",
             )
+            .with_for_update(read=True)
         )
 
         if eligible_agent is None:

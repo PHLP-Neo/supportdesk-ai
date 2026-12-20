@@ -668,3 +668,58 @@ test('admin changes the UTC operations window', async ({ page }) => {
     await expect(dashboard.getByText('90.0 min · 1 without a resolution')).toBeVisible()
     await expect(counts).toBeVisible()
 })
+
+
+test('admin invites an agent and sees the accepted account', async ({ page, browser }) => {
+    const email = `00-account-${crypto.randomUUID()}@example.com`
+    const password = 'invited-e2e-agent-only'
+
+    await signIn(page, 'admin.a@example.com')
+
+    const admin = page.getByRole('region', { name: 'Account administration' })
+    await admin.getByLabel('Invitee email', { exact: true }).fill(email)
+    await admin.getByRole('combobox', { name: 'Invitation role', exact: true })
+        .selectOption('agent')
+    await admin.getByRole('button', { name: 'Create invitation', exact: true }).click()
+
+    await expect(admin.getByText(`Invitation created for ${email}.`)).toBeVisible()
+    const token = await admin.getByLabel('Invitation token', { exact: true }).inputValue()
+    expect(token).not.toBe('')
+
+    const inviteeContext = await browser.newContext()
+    try {
+        const invitee = await inviteeContext.newPage()
+        await invitee.goto(new URL('/', page.url()).href)
+        await invitee.getByRole('button', { name: 'Join with an invitation' }).click()
+        await invitee.getByLabel('Invitation token', { exact: true }).fill(token)
+        await invitee.getByLabel('New password', { exact: true }).fill(password)
+        await invitee.getByRole('button', { name: 'Create account', exact: true }).click()
+
+        await expect(invitee.getByText('Account created. Sign in with your new password.')).toBeVisible()
+        await invitee.getByLabel('Email', { exact: true }).fill(email)
+        await invitee.getByLabel('Password', { exact: true }).fill(password)
+        await invitee.getByRole('button', { name: 'Sign in', exact: true }).click()
+        await expect(invitee.getByText('Role: agent', { exact: true })).toBeVisible()
+        await expect(invitee.getByRole('region', { name: 'Account administration' })).toHaveCount(0)
+        await admin.getByRole('button', { name: 'Refresh accounts', exact: true }).click()
+        const account = admin.getByRole('row').filter({
+            has: page.getByRole('rowheader', { name: email, exact: true }),
+        })
+        await expect(account.getByRole('cell', { name: 'agent', exact: true })).toBeVisible()
+
+        await account.getByRole('button', { name: 'Change to customer', exact: true }).click()
+        await expect(account.getByRole('cell', { name: 'customer', exact: true })).toBeVisible()
+        await expect(admin.getByText(
+            `${email} is now customer. They need to sign in again.`,
+        )).toBeVisible()
+
+        await invitee.reload()
+        await expect(invitee.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
+        await invitee.getByLabel('Email', { exact: true }).fill(email)
+        await invitee.getByLabel('Password', { exact: true }).fill(password)
+        await invitee.getByRole('button', { name: 'Sign in', exact: true }).click()
+        await expect(invitee.getByText('Role: customer', { exact: true })).toBeVisible()
+    } finally {
+        await inviteeContext.close()
+    }
+})

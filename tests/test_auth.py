@@ -2,10 +2,11 @@ import pytest
 
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.auth import COOKIE_NAME, hash_token
-from backend.models import LoginSession, Organisation
+from backend.models import LoginSession, Organisation, Comment, Ticket
 from backend.config import settings
 
 AUTH_URL = "/api/v1/auth"
@@ -495,3 +496,129 @@ def test_registration_request_sends_one_activation_link(
     )
     assert activated.status_code == 201
     assert activated.json()["role"] == "admin"
+
+
+def test_account_directory_is_admin_only_and_organisation_scoped(
+    client, ticket_accounts
+):
+    url = "/api/v1/accounts"
+    assert client.get(url).status_code == 401
+
+    for name in ("owner", "agent"):
+        assert login(client, ticket_accounts[name]).status_code == 200
+        assert client.get(url).status_code == 403
+
+    def expected_accounts(admin):
+        organisation_id = ticket_accounts[admin]["organisation_id"]
+        return sorted(
+            [
+                {field: account[field] for field in ("id", "email", "role")}
+                for account in ticket_accounts.values()
+                if account["organisation_id"] == organisation_id
+            ],
+            key=lambda account: (account["email"], account["id"]),
+        )
+
+    assert login(client, ticket_accounts["admin"]).status_code == 200
+    expected = expected_accounts("admin")
+
+    first_page = client.get(url, params={"limit": 2, "offset": 0})
+    second_page = client.get(url, params={"limit": 2, "offset": 2})
+
+    assert first_page.status_code == 200
+    assert second_page.status_code == 200
+    assert first_page.json() == expected[:2]
+    assert second_page.json() == expected[2:4]
+
+    assert login(client, ticket_accounts["foreign_admin"]).status_code == 200
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.json() == expected_accounts("foreign_admin")
+
+
+def test_account_role_change_revokes_session_and_preserves_comment_roles(
+    client, ticket_accounts, db_connection
+):
+    owner = ticket_accounts["owner"]
+    url = f"/api/v1/accounts/{owner['id']}/role"
+    headers = {"Origin": ORIGIN}
+
+    with Session(
+        bind=db_connection, join_transaction_mode="create_savepoint"
+    ) as db, db.begin():
+        ticket = Ticket(
+            organisation_id=owner["organisation_id"],
+            created_by_id=owner["id"],
+            title="Role change fixture",
+            description="Verify that historical comment roles remain stable.",
+        )
+        db.add(ticket)
+        db.flush()
+        ticket_id = ticket.id
+        db.add(
+            Comment(
+                organisation_id=owner["organisation_id"],
+                ticket_id=ticket_id,
+                author_id=owner["id"],
+                body="Legacy customer comment.",
+                is_internal=False,
+            )
+        )
+
+    assert login(client, ticket_accounts["agent"]).status_code == 200
+    assert client.patch(url, json={"role": "agent"}, headers=headers).status_code == 403
+
+    assert login(client, ticket_accounts["foreign_admin"]).status_code == 200
+    assert client.patch(url, json={"role": "agent"}, headers=headers).status_code == 404
+
+    assert login(client, owner).status_code == 200
+    old_token = client.cookies.get(COOKIE_NAME)
+    assert old_token
+    client.cookies.clear()
+
+    admin = ticket_accounts["admin"]
+    assert login(client, admin).status_code == 200
+    assert (
+        client.patch(
+            f"/api/v1/accounts/{admin['id']}/role",
+            json={"role": "customer"},
+            headers=headers,
+        ).status_code
+        == 409
+    )
+
+    changed = client.patch(url, json={"role": "agent"}, headers=headers)
+    assert changed.status_code == 200
+    assert changed.json() == {
+        "id": owner["id"],
+        "email": owner["email"],
+        "role": "agent",
+    }
+
+    client.cookies.clear()
+    assert (
+        client.get(
+            f"{AUTH_URL}/me", headers={"Cookie": f"{COOKIE_NAME}={old_token}"}
+        ).status_code
+        == 401
+    )
+
+    signed_in = login(client, owner)
+    assert signed_in.status_code == 200
+    assert signed_in.json()["role"] == "agent"
+    assert (
+        client.post(
+            f"/api/v1/tickets/{ticket_id}/comments",
+            headers=headers,
+            json={"body": "Public reply after promotion."},
+        ).status_code
+        == 201
+    )
+
+    with Session(bind=db_connection) as db:
+        roles = db.scalars(
+            select(Comment.author_role)
+            .where(Comment.ticket_id == ticket_id)
+            .order_by(Comment.id)
+        ).all()
+        assert roles == ["customer", "agent"]
