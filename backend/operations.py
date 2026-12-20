@@ -4,7 +4,7 @@ from sqlalchemy import and_, extract, func, select
 from datetime import UTC, date, datetime, time
 
 from backend.auth import CurrentUser, Db
-from backend.models import Comment, Ticket, TicketAuditEvent, User
+from backend.models import Comment, Ticket, TicketAuditEvent, User, BackgroundJob
 
 router = APIRouter(prefix="/api/v1/operations", tags=["operations"])
 
@@ -137,3 +137,34 @@ def get_operations_durations(
     )
 
     return OperationsDurations(start_date=start_date, end_date=end_date, **row)
+
+
+class OperationsQueueMetrics(BaseModel):
+    queued: int
+    failed: int
+    oldest_queued_age_seconds: float | None
+
+
+@router.get("/queue", response_model=OperationsQueueMetrics)
+def get_operations_queue(user: CurrentUser, db: Db):
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    queued = BackgroundJob.state == "queued"
+    oldest_queued = func.min(BackgroundJob.created_at).filter(queued)
+
+    row = (
+        db.execute(
+            select(
+                func.count().filter(queued).label("queued"),
+                func.count().filter(BackgroundJob.state == "failed").label("failed"),
+                extract("epoch", func.now() - oldest_queued).label(
+                    "oldest_queued_age_seconds"
+                ),
+            ).where(BackgroundJob.organisation_id == user.organisation_id)
+        )
+        .mappings()
+        .one()
+    )
+
+    return OperationsQueueMetrics(**row)

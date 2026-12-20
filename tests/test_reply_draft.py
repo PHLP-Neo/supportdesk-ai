@@ -1,6 +1,8 @@
 import pytest
 import httpx
 import pytest
+import json
+import logging
 
 from pydantic import SecretStr
 
@@ -97,8 +99,7 @@ def configured_draft_provider(monkeypatch):
 
 
 def test_adapter_sends_bounded_request_and_reads_output(
-    configured_draft_provider,
-    monkeypatch,
+    configured_draft_provider, monkeypatch, caplog,
 ):
     model_text = '{"status":"draft","draft":"Raise HTTPException.","source_ids":[3]}'
 
@@ -118,6 +119,11 @@ def test_adapter_sends_bounded_request_and_reads_output(
             request=httpx.Request("POST", url),
             json={
                 "status": "completed",
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 30,
+                    "total_tokens": 150,
+                },
                 "output": [
                     {
                         "type": "message",
@@ -129,7 +135,26 @@ def test_adapter_sends_bounded_request_and_reads_output(
 
     monkeypatch.setattr(draft_module.httpx, "post", fake_post)
 
-    assert draft_module.generate_draft_text("Synthetic test prompt") == model_text
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        assert draft_module.generate_draft_text("Synthetic test prompt") == model_text
+
+    records = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "uvicorn.error"
+    ]
+    assert len(records) == 1
+    event = json.loads(records[0])
+    assert event["event"] == "draft_provider_request"
+    assert event["outcome"] == "completed"
+    assert event["http_status"] == 200
+    assert event["input_tokens"] == 120
+    assert event["output_tokens"] == 30
+    assert event["total_tokens"] == 150
+    assert event["duration_ms"] >= 0
+
+    for private_value in ("Synthetic test prompt", "Raise HTTPException.", "test-key"):
+        assert private_value not in records[0]
 
 
 @pytest.mark.parametrize(
@@ -164,17 +189,29 @@ def test_adapter_rejects_malformed_provider_response(
     ],
 )
 def test_adapter_translates_network_failure(
-    configured_draft_provider,
-    monkeypatch,
-    failure,
+    configured_draft_provider, monkeypatch, failure, caplog,
 ):
     def unavailable(url, **kwargs):
         raise failure
 
     monkeypatch.setattr(draft_module.httpx, "post", unavailable)
 
-    with pytest.raises(draft_module.DraftProviderUnavailable):
-        draft_module.generate_draft_text("Synthetic test prompt")
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        with pytest.raises(draft_module.DraftProviderUnavailable):
+            draft_module.generate_draft_text("Synthetic test prompt")
+
+    records = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "uvicorn.error"
+    ]
+    assert len(records) == 1
+    event = json.loads(records[0])
+    assert event["outcome"] == (
+        "timeout" if isinstance(failure, httpx.TimeoutException) else "transport_error"
+    )
+    assert event["http_status"] is None
+    assert "input_tokens" not in event
 
 
 def test_adapter_translates_provider_http_error(

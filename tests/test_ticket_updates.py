@@ -1340,3 +1340,62 @@ def test_ticket_update_records_classifier_feedback(
     assert history.status_code == 200
     (entry,) = history.json()
     assert "classification_feedback" not in entry
+
+
+def test_operations_queue_reports_only_the_current_organisation(
+    client, editable_ticket, ticket_accounts, db_connection
+):
+    foreign_owner = ticket_accounts["foreign_customer"]
+
+    with Session(
+        bind=db_connection, join_transaction_mode="create_savepoint"
+    ) as db, db.begin():
+        own_ticket = db.get(Ticket, editable_ticket["id"])
+        foreign_ticket = Ticket(
+            organisation_id=foreign_owner["organisation_id"],
+            created_by_id=foreign_owner["id"],
+            title="Foreign queue fixture",
+            description="Check operations queue isolation.",
+        )
+        db.add(foreign_ticket)
+        db.flush()
+        now = db.scalar(select(func.now()))
+
+        for ticket, state, age in (
+            (own_ticket, "queued", 30),
+            (own_ticket, "queued", 10),
+            (own_ticket, "failed", 60),
+            (own_ticket, "running", 90),
+            (foreign_ticket, "queued", 120),
+        ):
+            db.add(BackgroundJob(
+                organisation_id=ticket.organisation_id,
+                ticket_id=ticket.id,
+                ticket_version=ticket.version,
+                kind="ticket.classify",
+                state=state,
+                payload={},
+                created_at=now - timedelta(minutes=age),
+            ))
+
+    url = "/api/v1/operations/queue"
+    sign_in(client, ticket_accounts["agent"])
+    assert client.get(url).status_code == 403
+
+    sign_in(client, ticket_accounts["admin"])
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.json() == {
+        "queued": 2,
+        "failed": 1,
+        "oldest_queued_age_seconds": 1800.0,
+    }
+
+    sign_in(client, ticket_accounts["foreign_admin"])
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.json() == {
+        "queued": 1,
+        "failed": 0,
+        "oldest_queued_age_seconds": 7200.0,
+    }

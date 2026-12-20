@@ -1,15 +1,17 @@
 import json
 import httpx
+import logging
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+from time import perf_counter
 
 from backend.knowledge_search import KnowledgeHit
-
 from backend.config import settings
+
+provider_logger = logging.getLogger("uvicorn.error")
 
 class InvalidDraftResponse(ValueError):
     pass
@@ -97,6 +99,11 @@ def generate_draft_text(prompt: str) -> str:
     if api_key is None or not model:
         raise DraftProviderUnavailable("Draft model provider is not configured")
 
+    started = perf_counter()
+    payload = None
+    http_status = None
+    outcome = "transport_error"
+
     try:
         response = httpx.post(
             "https://api.openai.com/v1/responses",
@@ -110,13 +117,51 @@ def generate_draft_text(prompt: str) -> str:
             headers={"Authorization": f"Bearer {api_key.get_secret_value()}"},
             timeout=20,
         )
+        http_status = response.status_code
         response.raise_for_status()
+
+        outcome = "invalid_response"
         payload = response.json()
+        draft = _completed_draft_text(payload)
+        outcome = "completed"
+        return draft
+    except httpx.TimeoutException as exc:
+        outcome = "timeout"
+        raise DraftProviderUnavailable("Draft model request failed") from exc
+    except httpx.HTTPStatusError as exc:
+        outcome = "http_error"
+        raise DraftProviderUnavailable("Draft model request failed") from exc
     except httpx.HTTPError as exc:
         raise DraftProviderUnavailable("Draft model request failed") from exc
+    except InvalidDraftResponse:
+        raise
     except (ValueError, UnicodeError) as exc:
         raise InvalidDraftResponse("Provider returned invalid JSON") from exc
+    finally:
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        token_counts = {}
+        if isinstance(usage, dict):
+            for field in ("input_tokens", "output_tokens", "total_tokens"):
+                count = usage.get(field)
+                if type(count) is int and count >= 0:
+                    token_counts[field] = count
 
+        provider_logger.info(
+            json.dumps(
+                {
+                    "event": "draft_provider_request",
+                    "provider": "openai",
+                    "model": model,
+                    "outcome": outcome,
+                    "http_status": http_status,
+                    "duration_ms": round((perf_counter() - started) * 1000, 2),
+                    **token_counts,
+                }
+            )
+        )
+
+
+def _completed_draft_text(payload: object) -> str:
     if not isinstance(payload, dict) or payload.get("status") != "completed":
         raise InvalidDraftResponse("Provider did not complete the draft")
 
