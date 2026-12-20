@@ -10,7 +10,14 @@ from pydantic import (
 )
 from sqlalchemy import func, select, update, or_
 from backend.auth import CurrentUser, Db
-from backend.models import Comment, Ticket, TicketAuditEvent, User, BackgroundJob
+from backend.models import (
+    BackgroundJob,
+    Comment,
+    Organisation,
+    Ticket,
+    TicketAuditEvent,
+    User,
+)
 from backend.config import settings
 from backend.ticket_classifier import ClassifierUnavailable, suggest_category
 from backend.knowledge_search import KnowledgeHit, search_knowledge
@@ -22,6 +29,7 @@ from backend.reply_draft import (
     generate_draft_text,
 )
 from backend.jobs import CategorySuggestionResponse, JobStatus
+from backend.integrations import RESOLUTION_DESTINATION, resolution_webhook_available
 
 from sqlalchemy.orm import Session
 
@@ -460,16 +468,25 @@ def update_ticket(
             )
         )
 
-        if changes.get("status", {}).get("after") == "resolved":
-            db.add(
-                BackgroundJob(
-                    organisation_id=ticket.organisation_id,
-                    ticket_id=ticket.id,
-                    ticket_version=payload.version + 1,
-                    kind="ticket.resolved",
-                    payload={"status": "resolved"},
-                )
+        if (
+            changes.get("status", {}).get("after") == "resolved"
+            and resolution_webhook_available()
+        ):
+            destination = db.scalar(
+                select(Organisation.resolution_webhook_destination)
+                .where(Organisation.id == ticket.organisation_id)
+                .with_for_update(read=True)
             )
+            if destination == RESOLUTION_DESTINATION:
+                db.add(
+                    BackgroundJob(
+                        organisation_id=ticket.organisation_id,
+                        ticket_id=ticket.id,
+                        ticket_version=payload.version + 1,
+                        kind="ticket.resolved",
+                        payload={"status": "resolved", "destination": destination},
+                    )
+                )
 
         db.flush()
         db.refresh(ticket)

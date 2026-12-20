@@ -9,6 +9,8 @@ from backend.auth import COOKIE_NAME, hash_token
 from backend.models import LoginSession, Organisation, Comment, Ticket
 from backend.config import settings
 
+from pydantic import AnyHttpUrl, SecretStr
+
 AUTH_URL = "/api/v1/auth"
 ORIGIN = "http://127.0.0.1:8000"
 
@@ -622,3 +624,55 @@ def test_account_role_change_revokes_session_and_preserves_comment_roles(
             .order_by(Comment.id)
         ).all()
         assert roles == ["customer", "agent"]
+
+
+def test_resolution_webhook_settings_are_admin_scoped_and_allowlisted(
+    client, ticket_accounts, monkeypatch
+):
+    monkeypatch.setattr(
+        settings,
+        "resolution_webhook_url",
+        AnyHttpUrl("https://receiver.example.test/hook"),
+    )
+    monkeypatch.setattr(
+        settings, "resolution_webhook_secret", SecretStr("local-test-only")
+    )
+
+    url = "/api/v1/integrations/resolution-webhook"
+    headers = {"Origin": ORIGIN}
+    approved = {"destination": "resolution-webhook"}
+    choices = [{"id": "resolution-webhook", "label": "Ticket resolution receiver"}]
+
+    assert client.get(url).status_code == 401
+
+    assert login(client, ticket_accounts["agent"]).status_code == 200
+    assert client.get(url).status_code == 403
+    assert client.put(url, json=approved, headers=headers).status_code == 403
+
+    assert login(client, ticket_accounts["admin"]).status_code == 200
+    initial = client.get(url)
+    assert initial.status_code == 200
+    assert initial.json() == {"destination": None, "approved_destinations": choices}
+
+    invalid = client.put(
+        url, json={"destination": "https://example.test/hook"}, headers=headers
+    )
+    assert invalid.status_code == 422
+
+    saved = client.put(url, json=approved, headers=headers)
+    assert saved.status_code == 200
+    assert saved.json() == {**approved, "approved_destinations": choices}
+
+    assert login(client, ticket_accounts["foreign_admin"]).status_code == 200
+    foreign = client.get(url)
+    assert foreign.status_code == 200
+    assert foreign.json() == {"destination": None, "approved_destinations": choices}
+
+    assert login(client, ticket_accounts["admin"]).status_code == 200
+    assert client.get(url).json() == saved.json()
+
+    monkeypatch.setattr(settings, "resolution_webhook_url", None)
+    assert client.put(url, json=approved, headers=headers).status_code == 422
+    disabled = client.put(url, json={"destination": None}, headers=headers)
+    assert disabled.status_code == 200
+    assert disabled.json() == {"destination": None, "approved_destinations": []}

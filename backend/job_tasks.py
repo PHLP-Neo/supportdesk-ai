@@ -12,36 +12,53 @@ from backend.job_worker import (
     complete_job,
     fail_job,
 )
-from backend.models import BackgroundJob
-
+from backend.models import BackgroundJob, Organisation
+from backend.integrations import RESOLUTION_DESTINATION
 
 @celery_app.task(name=RESOLUTION_TASK, acks_late=True)
 def deliver_ticket_resolved(job_id: int) -> None:
-    url = settings.resolution_webhook_url
-    secret = settings.resolution_webhook_secret
-    if url is None or secret is None or not secret.get_secret_value():
-        raise RuntimeError("Resolution webhook is not configured")
-
     with Session(engine) as db:
         token = claim_job(db, job_id)
         if token is None:
             return
 
+        body = None
         with db.begin():
             job = db.get(BackgroundJob, job_id)
             if job is None or job.lease_token != token:
                 return
-            body = json.dumps(
-                {
-                    "event_id": job.id,
-                    "type": job.kind,
-                    "organisation_id": job.organisation_id,
-                    "ticket_id": job.ticket_id,
-                    "status": job.payload["status"],
-                    "timestamp": job.created_at.isoformat(),
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
+
+            organisation = db.get(Organisation, job.organisation_id)
+            if (
+                organisation is not None
+                and organisation.demo_expires_at is None
+                and organisation.resolution_webhook_destination
+                == RESOLUTION_DESTINATION
+                and job.payload.get("destination") == RESOLUTION_DESTINATION
+            ):
+                body = json.dumps(
+                    {
+                        "event_id": job.id,
+                        "type": job.kind,
+                        "organisation_id": job.organisation_id,
+                        "ticket_id": job.ticket_id,
+                        "status": job.payload["status"],
+                        "timestamp": job.created_at.isoformat(),
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+
+        if body is None:
+            fail_job(db, job_id, token, "webhook_destination_disabled", retryable=False)
+            return
+
+        url = settings.resolution_webhook_url
+        secret = settings.resolution_webhook_secret
+        if url is None or secret is None or not secret.get_secret_value():
+            fail_job(
+                db, job_id, token, "webhook_destination_unavailable", retryable=False
+            )
+            return
 
         signature = hmac.digest(
             secret.get_secret_value().encode("utf-8"),

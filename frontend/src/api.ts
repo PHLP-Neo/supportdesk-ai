@@ -171,6 +171,11 @@ export type CreatedInvitation = {
     expires_at: string
 }
 
+export type ResolutionWebhookSettings = {
+    destination: string | null
+    approved_destinations: { id: string; label: string }[]
+}
+
 async function request<T>(
     path: string,
     method = 'GET',
@@ -256,6 +261,16 @@ export const api = {
         request<OrganisationAccount>(
             `/accounts/${accountId}/role`, 'PATCH', { role }, signal,
         ),
+
+    resolutionWebhookSettings: (signal: AbortSignal) =>
+        request<ResolutionWebhookSettings>(
+            '/integrations/resolution-webhook', 'GET', undefined, signal,
+        ),
+
+    updateResolutionWebhook: (destination: string | null, signal: AbortSignal) =>
+        request<ResolutionWebhookSettings>(
+            '/integrations/resolution-webhook', 'PUT', { destination }, signal,
+            ),
 
     operationsSummary: (signal: AbortSignal) =>
         request<OperationsSummary>('/operations/summary', 'GET', undefined, signal),

@@ -723,3 +723,27 @@ test('admin invites an agent and sees the accepted account', async ({ page, brow
         await inviteeContext.close()
     }
 })
+
+
+test('admin saves and disables an approved resolution webhook', async ({ page }) => {
+    await signIn(page, 'admin.a@example.com')
+
+    const panel = page.getByRole('region', { name: 'Resolution webhook' })
+    const destination = panel.getByRole('combobox', { name: 'Webhook destination' })
+    const save = panel.getByRole('button', { name: 'Save webhook settings' })
+
+    await expect(destination).toHaveValue('')
+    await destination.selectOption('resolution-webhook')
+    await save.click()
+    await expect(panel.getByText('Resolution webhook enabled.')).toBeVisible()
+
+    await page.reload()
+    await expect(destination).toHaveValue('resolution-webhook')
+
+    await destination.selectOption('')
+    await save.click()
+    await expect(panel.getByText('Resolution webhook disabled.')).toBeVisible()
+
+    await page.reload()
+    await expect(destination).toHaveValue('')
+})

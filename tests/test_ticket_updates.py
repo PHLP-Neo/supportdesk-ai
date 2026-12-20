@@ -11,12 +11,13 @@ from sqlalchemy.orm import Session
 from kombu.exceptions import OperationalError
 
 from backend import job_dispatcher, job_tasks
-from backend.models import Ticket, TicketAuditEvent, BackgroundJob,Comment
+from backend.models import BackgroundJob, Comment, Organisation, Ticket, TicketAuditEvent
 from backend.job_worker import (
     claim_job,
     complete_job,
     recover_expired_leases,
 )
+
 
 ORIGIN = "http://127.0.0.1:8000"
 
@@ -280,10 +281,25 @@ def test_ineligible_assignee_is_rejected_without_partial_update(
     assert_ticket_unchanged(db_connection, editable_ticket)
 
 
+@pytest.fixture
+def webhook_enabled_org(editable_ticket, db_connection, monkeypatch):
+    monkeypatch.setattr(
+        job_tasks.settings,
+        "resolution_webhook_url",
+        "https://receiver.example.test/hook",
+    )
+    monkeypatch.setattr(
+        job_tasks.settings, "resolution_webhook_secret", SecretStr("local-test-only")
+    )
+    with Session(
+        bind=db_connection, join_transaction_mode="create_savepoint"
+    ) as db, db.begin():
+        organisation = db.get(Organisation, editable_ticket["organisation_id"])
+        organisation.resolution_webhook_destination = "resolution-webhook"
+
+
 def test_status_lifecycle_records_each_transition(
-    client,
-    editable_ticket,
-    db_connection,
+    client, editable_ticket, db_connection, webhook_enabled_org,
 ):
     ticket_id = editable_ticket["id"]
     current = editable_ticket
@@ -330,7 +346,10 @@ def test_status_lifecycle_records_each_transition(
         assert job.organisation_id == stored.organisation_id
         assert job.ticket_version == editable_ticket["version"] + 2
         assert job.kind == "ticket.resolved"
-        assert job.payload == {"status": "resolved"}
+        assert job.payload == {
+            "status": "resolved",
+            "destination": "resolution-webhook",
+        }
         assert job.state == "queued"
         assert job.attempts == 0
 
@@ -519,7 +538,7 @@ def test_ticket_update_requires_trusted_origin(
 
 
 def test_failed_job_insert_rolls_back_resolution(
-    client, editable_ticket, db_connection
+    client, editable_ticket, db_connection, webhook_enabled_org
 ):
     ticket_id = editable_ticket["id"]
     url = f"/api/v1/tickets/{ticket_id}"
@@ -569,10 +588,7 @@ def test_failed_job_insert_rolls_back_resolution(
 
 
 def test_dispatch_retries_after_broker_failure(
-    client,
-    editable_ticket,
-    db_connection,
-    monkeypatch,
+    client, editable_ticket, db_connection, monkeypatch, webhook_enabled_org
 ):
     ticket = editable_ticket
     url = f"/api/v1/tickets/{ticket['id']}"
@@ -787,6 +803,58 @@ def test_dispatch_batch_does_not_publish_exhausted_job(
             assert job.lease_expires_at is None
 
 
+def test_webhook_queued_before_disable_is_not_sent(
+    client,
+    editable_ticket,
+    ticket_accounts,
+    db_connection,
+    monkeypatch,
+    webhook_enabled_org,
+):
+    ticket = editable_ticket
+    url = f"/api/v1/tickets/{ticket['id']}"
+    headers = {"Origin": ORIGIN}
+
+    for status in ("in_progress", "resolved"):
+        response = client.patch(
+            url, headers=headers, json={"version": ticket["version"], "status": status}
+        )
+        assert response.status_code == 200
+        ticket = response.json()
+
+    with Session(bind=db_connection) as db:
+        job_id = db.scalars(
+            select(BackgroundJob.id).where(BackgroundJob.ticket_id == ticket["id"])
+        ).one()
+
+    sign_in(client, ticket_accounts["admin"])
+    disabled = client.put(
+        "/api/v1/integrations/resolution-webhook",
+        headers=headers,
+        json={"destination": None},
+    )
+    assert disabled.status_code == 200
+
+    def unexpected_post(*args, **kwargs):
+        pytest.fail("A disabled webhook attempted an HTTP request")
+
+    monkeypatch.setattr(job_tasks.httpx, "post", unexpected_post)
+    monkeypatch.setattr(
+        job_tasks,
+        "Session",
+        lambda _engine: Session(
+            bind=db_connection, join_transaction_mode="create_savepoint"
+        ),
+    )
+    job_tasks.deliver_ticket_resolved.run(job_id)
+
+    with Session(bind=db_connection) as db:
+        job = db.get(BackgroundJob, job_id)
+        assert job.state == "failed"
+        assert job.error_code == "webhook_destination_disabled"
+        assert job.lease_token is None
+
+
 @pytest.mark.parametrize(
     "outcome,previous_attempts,state,error_code,delay",
     [
@@ -806,6 +874,7 @@ def test_webhook_failure_policy(
     state,
     error_code,
     delay,
+    webhook_enabled_org,
 ):
     def make_session():
         return Session(
@@ -838,7 +907,7 @@ def test_webhook_failure_policy(
             ticket_id=ticket.id,
             ticket_version=ticket.version,
             kind="ticket.resolved",
-            payload={"status": "resolved"},
+            payload={"status": "resolved", "destination": "resolution-webhook"},
             attempts=previous_attempts,
         )
         db.add(job)
@@ -872,6 +941,7 @@ def test_job_status_is_visible_only_to_staff_in_the_same_organisation(
     editable_ticket,
     ticket_accounts,
     db_connection,
+    webhook_enabled_org,
 ):
     ticket = editable_ticket
     ticket_url = f"/api/v1/tickets/{ticket['id']}"

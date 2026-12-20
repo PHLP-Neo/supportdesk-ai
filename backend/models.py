@@ -37,6 +37,8 @@ class Organisation(Base):
         index=True,
     )
 
+    resolution_webhook_destination: Mapped[str | None] = mapped_column(String(40))
+
 
 class User(Base):
     __tablename__ = "users"
