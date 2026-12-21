@@ -1,16 +1,16 @@
 # SupportDesk AI deployment runbook
 
-Last updated: 19 December 2026 (Asia/Shanghai).
+Last updated: 20 December 2026 (Asia/Shanghai).
 
 ## Current status
 
-The hosted demo runs **v1.0.0-rc.1** at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com/). The release-candidate API and frontend come from commit `5577674`. The classifier-only dispatcher comes from commit `71aa867`. Public health, an authenticated attachment download, and a visitor's self-service category suggestion passed on 19 December.
+The hosted demo runs **v1.0.0-rc.2** at [supportdesk.phlpneo.com](https://supportdesk.phlpneo.com/). The API, frontend, classifier worker, and dispatcher were deployed from commit `abdfe2a` on 20 December 2026. The database is at Alembic revision `361c0597aa1c`. After cutover, the public health and storage checks passed, and a visitor received a category suggestion without manual dispatch.
 
-### Hosted release candidate and recovery points (19 December 2026)
+### Hosted rc.1 cutover and recovery points (19 December 2026)
 
 - At 21:14 Asia/Shanghai the API and frontend cutover completed. PostgreSQL 17 with pgvector 1.0.0, service `db-rc`, reached Alembic revision `7b177b31017d` on a separate volume. The original PostgreSQL volume was retained. Public health and the SeaweedFS bucket check passed. Staff downloaded an existing attachment through the public site by 21:18.
 - The final paired PostgreSQL and SeaweedFS backup passed SHA-256 verification on the VM and again after copying to a separate machine. The pinned rollback image is `supportdesk-ai:rollback-v0.5.0-before-v1.0.0-rc.1`. The former frontend release and original database volume are also retained. Once public writes resume, a database rollback to the original volume loses later writes. Preserve and account for those writes before any database rollback.
-- The live frontend symlink points to the v1.0.0-rc.1 release. The current service definitions are the base `compose.yaml` plus `compose.cutover.yaml`, `compose.classifier-rehearsal.yaml`, `compose.classifier-api.yaml`, and `compose.classifier-dispatcher.yaml` from the release directory. Use the complete set for live service operations.
+- At the rc.1 cutover, the frontend symlink pointed to the v1.0.0-rc.1 release. At the rc.1 cutover, the service definitions were the base `compose.yaml` plus `compose.cutover.yaml`, `compose.classifier-rehearsal.yaml`, `compose.classifier-api.yaml`, and `compose.classifier-dispatcher.yaml` from the release directory.
 
 ### Hosted self-service classification (19 December 2026)
 
@@ -584,7 +584,9 @@ Follow the [local setup and test instructions](../README.md) for the current che
 
 ## Remaining work toward the full project release
 
-- Restore the paired off-host production backup in isolation and document recurring backup scheduling.
-- Rehearse host reboot recovery for the candidate API, frontend, PostgreSQL, SeaweedFS, Redis, dispatcher, and worker. A deliberately stopped container stays stopped under `restart: unless-stopped`.
-- Measure cold and warm behavior for any hosted semantic retrieval rollout. Keep the hosted demo sizing separate from the GCP ticket-workload results.
-- Extend CI to build and smoke-test release images. Finish the release deliverables and the independent modification exercise before marking full v1.0 complete.
+The isolated restore rehearsal passed using the paired `rc.1` production backup. It verified ticket and comment access, attachment integrity, cross-organisation isolation, and published knowledge search. The paired `rc.2` cutover backup was copied off-host and passed checksum verification.
+
+- Document the recurring backup schedule and retention policy. Run an isolated restore from the `rc.2` backup.
+- Rehearse host reboot recovery for the deployed stack. Verify the public frontend, API readiness, and a visitor category suggestion after reboot.
+- Extend CI to build and smoke-test the release images.
+- If semantic retrieval is enabled on the hosted demo, measure cold and warm response times on that VM. Report these separately from the GCP ticket-workload benchmark.

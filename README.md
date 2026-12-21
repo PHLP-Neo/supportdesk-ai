@@ -4,7 +4,18 @@
 
 SupportDesk is a support ticket application for multiple organisations. Customers can report a problem, follow its progress and read public replies. Agents can assign work, change priority and leave internal notes that customers cannot read.
 
-**Public release v0.5.0** is available on the [live site](https://supportdesk.phlpneo.com/). Click **Try live demo**, create a ticket as a customer, then switch to agent view to update its priority and post a reply. Switch back to see both changes on the same ticket. The visitor demo opens a temporary workspace without credentials.
+## Try the live demo
+
+The [live demo](https://supportdesk.phlpneo.com/) runs `v1.0.0-rc.2` and opens a temporary workspace without an account.
+
+1. Click **Try live demo**.
+2. In customer view, create a ticket. Try the title `Dashboard crashes when I open a saved report` and the description `Opening a saved report returns an HTTP 500 error. New reports still open normally.`
+3. Click **Switch to agent view**.
+4. Find the ticket you just created and click **View details**.
+5. Under **Manage ticket**, click **Suggest category** and wait for the result. It took about 27 seconds in the release smoke test.
+6. Review the suggestion, keep it or choose another category, then set **Priority** to **high** and click **Save changes**. The suggestion only becomes the saved category when you save it.
+7. Under **Conversation**, enter a public reply and click **Post reply**. For example, `Thanks for reporting this. Does it happen with every saved report?`
+8. Click **Switch to customer view** and reopen the same ticket. Confirm that the updated priority and public reply are visible.
 
 Staff accounts can search published documentation and review editable AI drafts with citations. Public self-registration and visitor attachment uploads are disabled.
 
