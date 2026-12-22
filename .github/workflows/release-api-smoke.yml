@@ -1,0 +1,44 @@
+name: Release API Image Smoke Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build API Image
+        run: docker build -t supportdesk-api:smoke .
+
+      - name: Check Python dependencies
+        run: docker run --rm supportdesk-api:smoke python -m pip check
+
+      - name: Check non-root UID
+        run: docker run --rm -e POSTGRES_PASSWORD=smoke-test-password supportdesk-api:smoke python -c "import os; from backend.main import app; assert os.getuid() == 10001; print('App:', app.title, 'UID:', os.getuid())"
+
+      - name: Boot container
+        run: |
+          docker run -d --name supportdesk-api-smoke -p 127.0.0.1:18000:8000 -e POSTGRES_PASSWORD=smoke-test-password supportdesk-api:smoke
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:18000/health
+
+      - name: Print the built image ID
+        run: docker image inspect --format '{{.Id}}' supportdesk-api:smoke
+
+      - name: Show API container logs on failure
+        if: failure()
+        run: |
+          docker logs supportdesk-api-smoke || true
+
+      - name: Remove API smoke container
+        if: always()
+        run: |
+          docker rm -f supportdesk-api-smoke || true
