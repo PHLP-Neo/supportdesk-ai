@@ -2,6 +2,12 @@ name: Release API Image Smoke Test
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release label for the artifact bundle"
+        required: false
+        default: "dev"
+        type: string
 
 permissions:
   contents: read
@@ -32,6 +38,25 @@ jobs:
 
       - name: Print the built image ID
         run: docker image inspect --format '{{.Id}}' supportdesk-api:smoke
+
+      - name: Package release bundle and checksums
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || 'dev' }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p release
+          docker image save supportdesk-api:smoke | gzip > release/supportdesk-api.tar.gz
+          IMAGE_ID=$(docker image inspect --format '{{.Id}}' supportdesk-api:smoke)
+          printf 'release_tag=%s\ncommit=%s\nimage_id=%s\n' "$RELEASE_TAG" "$COMMIT_SHA" "$IMAGE_ID" > release/release-manifest.txt
+          cat release/release-manifest.txt
+          (cd release && sha256sum supportdesk-api.tar.gz release-manifest.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supportdesk-api-${{ inputs.release_tag || 'dev' }} 
+          path: release/
+          retention-days: 14
 
       - name: Show API container logs on failure
         if: failure()
