@@ -1,6 +1,6 @@
 # SupportDesk AI deployment runbook
 
-Last updated: 22 December 2026 (Asia/Shanghai).
+Last updated: 24 December 2026 (Asia/Shanghai).
 
 ## Current status
 
@@ -588,5 +588,5 @@ The isolated restore rehearsal passed using the paired `rc.1` production backup.
 
 - Document the recurring backup schedule and retention policy. Run an isolated restore from the `rc.2` backup.
 - Rehearse host reboot recovery for the deployed stack. Verify the public frontend, API readiness, and a visitor category suggestion after reboot.
-- Extend the manual release workflow ([release-api-smoke.yml](../.github/workflows/release-api-smoke.yml), which builds and smoke-tests the API image) to publish verifiable release artifacts/checksums and cover the classifier-worker image and frontend bundle.
+- Extend the manual release workflow ([release-api-smoke.yml](../.github/workflows/release-api-smoke.yml), which builds, smoke-tests, checksums, and uploads the API image artifact) to also package and checksum the classifier-worker image and frontend bundle.
 - If semantic retrieval is enabled on the hosted demo, measure cold and warm response times on that VM. Report these separately from the GCP ticket-workload benchmark.
